@@ -152,6 +152,7 @@ application/shoot/shoot.c \
 application/cmd/robot_cmd.c \
 application/robot.c \
 application/chassis/chassis_power_control.c \
+application/status_uart.c \
 Core/Src/i2c.c
 
 # ASM sources

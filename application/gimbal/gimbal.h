@@ -3,6 +3,10 @@
 
 #include <stdint.h>
 
+/** 把云台三轴状态拼成 ESP32 屏用的文本行（见 application/status_uart.h）
+ *  @return 写入的字符数（负数表示没写） */
+int Gimbal_StatusLines(char *dst, int max);
+
 /**
  * @brief 初始化云台,会被RobotInit()调用
  *

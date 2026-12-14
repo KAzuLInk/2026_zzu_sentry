@@ -86,6 +86,64 @@ extern TIM_HandleTypeDef htim23;
 
 /* USER CODE BEGIN EV */
 
+/* ============================================================================
+ * 故障现场保存（2026-11-11 加，用于定位"跑着跑着整机停住"的 HardFault）
+ *
+ * 原来的 HardFault_Handler 是空 while(1)，一出事现场就全丢了：
+ * 只知道"停了"，不知道停在哪、为什么。
+ *
+ * 这一版在进 HardFault 的**第一时间**把异常栈帧抄到 RAM 变量里，
+ * 然后用 J-Link 读 hf_pc / hf_cfsr / hf_bfar / hf_lr 就能定位到具体指令，
+ * 再用 addr2line 反查到源码行。
+ *
+ * ★ 必须用 __attribute__((naked))：普通 C 函数的序言会先压栈/改 r0，
+ *   那样拿到的就不是出错那一刻的栈帧了。
+ * ★ 取值方式遵循 AAPCS 异常栈：先看 LR 的 bit2 选 MSP/PSP，
+ *   r0 = 那个栈指针，frame[6] = 出错时准备执行的指令地址(PC)。
+ * ========================================================================== */
+volatile uint32_t hf_r0, hf_r1, hf_r2, hf_r3, hf_r12;
+volatile uint32_t hf_lr, hf_pc, hf_psr;
+volatile uint32_t hf_cfsr, hf_hfsr, hf_bfar, hf_sp;
+volatile uint32_t hf_count;          /* 累计进入 HardFault 的次数 */
+volatile uint32_t hf_overflow;       /* >0 = 栈溢出钩子被触发过（值为触发次数）*/
+volatile char     hf_overflow_task[16];   /* 溢出任务的截断名字（最多 15 字符）*/
+
+void hf_capture(uint32_t *frame)
+{
+    hf_r0  = frame[0];
+    hf_r1  = frame[1];
+    hf_r2  = frame[2];
+    hf_r3  = frame[3];
+    hf_r12 = frame[4];
+    hf_lr  = frame[5];
+    hf_pc  = frame[6];
+    hf_psr = frame[7];
+    hf_cfsr = *(volatile uint32_t *)0xE000ED28UL;   /* CFSR */
+    hf_hfsr = *(volatile uint32_t *)0xE000ED2CUL;   /* HFSR */
+    hf_bfar = *(volatile uint32_t *)0xE000ED38UL;   /* BFAR */
+    hf_sp   = (uint32_t)frame;
+    hf_count++;
+    while (1) { __asm volatile("nop"); }
+}
+
+/* FreeRTOS 栈溢出钩子：configCHECK_FOR_STACK_OVERFLOW=2 触发时被调用。
+ * 把任务名抄进 hf_overflow_task（J-Link 能读到），然后停住等抓。
+ * ★ 不要在这里用 printf/日志 —— 这时栈已经坏了。*/
+void vApplicationStackOverflowHook(void *xTask, signed char *pcTaskName)
+{
+    (void)xTask;
+    hf_overflow++;
+    if (pcTaskName != 0) {
+        uint32_t i = 0u;
+        while ((i < 15u) && (pcTaskName[i] != 0)) {
+            hf_overflow_task[i] = (char)pcTaskName[i];
+            i++;
+        }
+        hf_overflow_task[i] = 0;
+    }
+    while (1) { __asm volatile("nop"); }
+}
+
 /* USER CODE END EV */
 
 /******************************************************************************/
@@ -109,16 +167,18 @@ void NMI_Handler(void)
 /**
   * @brief This function handles Hard fault interrupt.
   */
-void HardFault_Handler(void)
+/* ★ 2026-11-11 改：原来是空 while(1)，现场全丢。
+ *   现在先把异常栈帧存进 hf_* 变量（见文件上方的 hf_capture），再死循环。
+ *   naked 是必须的：普通 C 函数会先压栈/改 r0，栈帧就不对了。*/
+__attribute__((naked)) void HardFault_Handler(void)
 {
-  /* USER CODE BEGIN HardFault_IRQn 0 */
-
-  /* USER CODE END HardFault_IRQn 0 */
-  while (1)
-  {
-    /* USER CODE BEGIN W1_HardFault_IRQn 0 */
-    /* USER CODE END W1_HardFault_IRQn 0 */
-  }
+  __asm volatile(
+    "tst  lr, #4        \n"   /* bit2=0 → 出错时用 MSP；=1 → 用 PSP */
+    "ite  eq            \n"
+    "mrseq r0, msp      \n"
+    "mrsne r0, psp      \n"
+    "b    hf_capture    \n"
+  );
 }
 
 /**

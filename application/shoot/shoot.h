@@ -15,4 +15,6 @@ void ShootInit();
  */
 void ShootTask();
 
+int Shoot_StatusLines(char *dst, int max);
+
 #endif // SHOOT_H

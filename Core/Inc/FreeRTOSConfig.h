@@ -69,6 +69,11 @@
 #define configMAX_PRIORITIES                     ( 7 )
 #define configMINIMAL_STACK_SIZE                 ((uint16_t)128)
 #define configTOTAL_HEAP_SIZE                    ((size_t)25600)
+/* 2026-11-11：打开栈溢出检测（2 = 同时检查栈指针越界和栈底魔术字）。
+ * 原来这项没定义 = 关闭，栈溢出会静默踩坏内存；
+ * 真机表现就是"跳到一个 RAM 地址去执行"的 HardFault。
+ * 触发时调用 vApplicationStackOverflowHook（实现在 Core/Src/stm32h7xx_it.c）。*/
+#define configCHECK_FOR_STACK_OVERFLOW            2
 #define configMAX_TASK_NAME_LEN                  ( 16 )
 #define configGENERATE_RUN_TIME_STATS            1
 #define configUSE_TRACE_FACILITY                 1

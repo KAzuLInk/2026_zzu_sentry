@@ -377,6 +377,12 @@ void ChassisTask()
     // chassis_cmd_recv.vy = 0;      // 左右
     // chassis_cmd_recv.wz = 0;      // 旋转
     // ★ 遥控器控制
+#if RC_DATA_ACQUISITION_ONLY
+    chassis_cmd_recv.chassis_mode = CHASSIS_ZERO_FORCE;
+    chassis_cmd_recv.vx = 0;
+    chassis_cmd_recv.vy = 0;
+    chassis_cmd_recv.wz = 0;
+#else
     if (switch_is_up(rc_data[TEMP].rc.switch_left)) {
         // 左侧开关打上 → 急停
         chassis_cmd_recv.chassis_mode = CHASSIS_ZERO_FORCE;
@@ -397,6 +403,7 @@ void ChassisTask()
         
     
     }
+#endif
 
 // ====== 插入结束，下面不改 ======
 #endif

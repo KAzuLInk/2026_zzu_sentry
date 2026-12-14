@@ -66,6 +66,12 @@ typedef struct
     uint32_t feed_cnt;
     float dt;
         uint8_t debug_flag;
+    uint8_t soft_limit_enable;
+    uint16_t soft_ecd_min;
+    uint16_t soft_ecd_max;
+    volatile uint8_t safety_fault; // 锁存：1反馈离线，2异常数值，3越过软限位
+    volatile uint8_t safety_fault_stage; // 1参考值异常 2PID输出异常 3位置越界
+    volatile float safety_fault_value;
 
     
 } DJIMotorInstance;

@@ -21,9 +21,10 @@
 #define LAST 1
 #define TEMP 0
 
-//需要哪个解开注释即可
- #define DBUS // DBUS
-//#define SBUS // SBUS
+// 需要哪个协议解开对应注释即可(二选一)
+//#define DBUS // DBUS: DJI DR16/DT7, 18 字节帧
+#define SBUS  // SBUS: 天地飞 ET16S 的 W.BUS(兼容 Futaba S.BUS), 25 字节帧
+#define RC_DATA_ACQUISITION_ONLY 0 // 1=只采集数据不接入控制输出, 0=正常遥控器控制(恢复遥控到动力)
 
 // 获取按键操作
 #define KEY_PRESS 0
@@ -35,6 +36,51 @@
 #define RC_CH_VALUE_MIN ((uint16_t)364)
 #define RC_CH_VALUE_OFFSET ((uint16_t)1024)
 #define RC_CH_VALUE_MAX ((uint16_t)1684)
+
+/* ------------------- SBUS (天地飞 ET16S / W.BUS) ------------------------ */
+// 一帧 25 字节: 0x0F + 22 字节通道数据 + 1 字节 flags + 0x00
+#define SBUS_FRAME_SIZE 25u
+// 16 个比例通道, 每个 11bit, 原始分辨率 0~2047 (中心 1024)
+#define SBUS_CHANNEL_NUM 16u
+#define SBUS_CH_START 0x0Fu // 帧头
+#define SBUS_CH_END 0x00u   // 帧尾
+// 三段开关判定阈值(相对中心 1024 的偏移量): |raw-1024| > 该值视为拨到两端
+#define SBUS_SW_THRESHOLD 500
+
+// 满行程归一化到的摇杆值(与旧 DBUS 代码的 ±660 约定保持一致, 下游增益无需重调)
+#define SBUS_JOY_MAX 660
+// 摇杆死区: 归一化到 ±660 后, |v| 小于该值一律置 0
+// (消除回中抖动与 2048 量化的 ±1~2 LSB 噪声, 防止云台/底盘在中点附近漂移)
+// 660 的 1% ≈ 6.6, 默认 5(≈0.76%), 手感不满意可自行调整
+#define SBUS_JOY_DEADBAND 5
+// 注意: 四个摇杆实测范围各不相同, 中心/最小/最大不能共用一组值;
+// 已按通道分开标定, 数值在 remote_control.c 的 sbus_ch_calib[] 表里填写.
+
+/* ===== 摇杆统一对称模式(推荐) =====
+ * 1: 四个比例通道共用同一个"有效半行程", 输出曲线完全一致且对称:
+ *    中心仍用各通道实测值(吸收物理回中偏差), 增益统一为 660/有效半行程;
+ *    原始值超出有效范围的(如油门杆行程更大)输出钳位到 ±660(末端饱和).
+ * 0: 按 sbus_ch_calib[] 各通道自己的 min/max 满行程映射(各自推满=±660, 但增益不同).
+ * 有效半行程取值 = min(各通道 min(|center-min|, |max-center|)) 的公共交集.
+ * 本机实测: ch[0]±903 ch[1]±905 ch[2]±1006 ch[3]±905 → 交集 903, 双向都不裁边. */
+#define SBUS_JOY_UNIFORM 1
+#define SBUS_JOY_UNIFORM_HALF_RANGE 903u
+
+/* ================= 通道映射(按你 Ozone 实测结果填写) =================
+ * 下面的数字是 ch[] 的下标(= 通道号 - 1), 即 ch[0] 是 CH1、ch[15] 是 CH16.
+ * 实测结果:
+ *   摇杆  ch[0]~ch[3] = CH1~CH4
+ *   开关(三段: 上=353 / 中=1024 / 下=1695):
+ *     SA = ch[4](CH5) = ch[7](CH8, 同步)
+ *     SD = ch[5](CH6) = ch[8](CH9, 同步)
+ *   拨轮/旋钮: 尚未分配, dial 暂指 ch[11](CH12, 恒 1024 → 0) */
+#define SBUS_CH_ROCKER_L_ 3 // 左摇杆水平 = CH4 (已确认)
+#define SBUS_CH_ROCKER_L1 2 // 左摇杆竖直 = CH3 (已确认)
+#define SBUS_CH_ROCKER_R_ 0 // 右摇杆水平 = CH1 (已确认)
+#define SBUS_CH_ROCKER_R1 1 // 右摇杆竖直 = CH2 (已确认)
+#define SBUS_CH_SW_LEFT 4   // 模式开关 = SA = ch[4](CH5)  (SA 同时出现在 ch[7])
+#define SBUS_CH_SW_RIGHT 8  // 底盘开关 = SD = ch[8](CH9)  (SD 同时出现在 ch[5])
+#define SBUS_CH_DIAL 11     // 拨轮/旋钮 = ch[11](CH12) 未分配, 占位(恒 0)
 
 /* ----------------------- RC Switch Definition----------------------------- */
 #define RC_SW_UP ((uint16_t)1)   // 开关向上时的值
@@ -95,14 +141,14 @@ typedef struct
 {
     struct
     {
-        int16_t rocker_l_; // 左水平
-        int16_t rocker_l1; // 左竖直
-        int16_t rocker_r_; // 右水平
-        int16_t rocker_r1; // 右竖直
-        int16_t dial;      // 侧边拨轮
-        int16_t a[20];     //用于存放SBUS接收到的数据
-        uint8_t switch_left;  // 左侧开关
-        uint8_t switch_right; // 右侧开关
+        uint16_t ch[16];   // SBUS 16 通道原始值(0~2047), ch[0]=CH1 ... ch[15]=CH16
+        int16_t rocker_l_; // 左摇杆水平, -660~660
+        int16_t rocker_l1; // 左摇杆竖直, -660~660
+        int16_t rocker_r_; // 右摇杆水平, -660~660
+        int16_t rocker_r1; // 右摇杆竖直, -660~660
+        int16_t dial;      // 拨轮/旋钮, -660~660
+        uint8_t switch_left;  // 左侧开关 (RC_SW_UP/MID/DOWN)
+        uint8_t switch_right; // 右侧开关 (RC_SW_UP/MID/DOWN)
     } rc;
     struct
     {
@@ -118,6 +164,21 @@ typedef struct
 } RC_ctrl_t;
 
 /* ------------------------- Internal Data ----------------------------------- */
+
+/* ---------------- 摇杆自动标定(死区+范围) ---------------- */
+// 置 1 编译进标定功能(仅 SBUS 模式): 上电后调用 RemoteControlStartCalib() 启动,
+// 按 RTT 提示先回中 1 秒、再满行程推拉 2 秒, 结束后会打印可直接粘贴进
+// remote_control.c 里 sbus_ch_calib[] 的标定表格. 标定完成填表后置 0 即可.
+#define SBUS_CALIB_ENABLE 1
+
+/**
+ * @brief 启动摇杆自动标定(死区+范围), 标定结果通过 RTT 日志打印
+ *
+ * @attention 需在 RemoteControlInit 之后且接收机正常出数据时调用;
+ *            标定期间四个摇杆按提示操作, 油门杆(无回中弹簧)请停在
+ *            你想要作为"零速/中立"的位置.
+ */
+void RemoteControlStartCalib(void);
 
 /**
  * @brief 初始化遥控器,该函数会将遥控器注册到串口

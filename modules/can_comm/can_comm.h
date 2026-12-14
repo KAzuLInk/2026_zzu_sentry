@@ -89,4 +89,9 @@ void *CANCommGet(CANCommInstance *instance);
  */
 uint8_t CANCommIsOnline(CANCommInstance *instance);
 
+/* 板间通信诊断（2026-11-11 导出给 robot_cmd.c 的 1Hz RTT 打印用）
+ *   rx_frame_cnt 涨但 rx_ok_cnt 不涨 → 拼接/CRC 失败；都不涨 → 收不到帧 */
+extern volatile uint32_t can_comm_rx_frame_cnt;
+extern volatile uint32_t can_comm_rx_ok_cnt;
+
 #endif // !CAN_COMM_H

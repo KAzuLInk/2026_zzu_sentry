@@ -11,7 +11,7 @@
 
 #include "remote_control.h"
 
-#define TORQUE_THRESHOLD  6.0f  // 卡弹扭矩阈值 N·m，实测调（太低会误判正常顶弹为卡弹）
+#define TORQUE_THRESHOLD  3.0f  // 卡弹扭矩阈值 N·m，实测调（太低会误判正常顶弹为卡弹）
 #define REVERSE_SPEED     -5.0f  // 回转速度 rad/s（负=反转）
 #define REVERSE_TIME     500.0f  // 回转持续时间 ms
 
@@ -266,3 +266,27 @@ void ShootTask()
 
     
  }
+
+/* ============ 给 ESP32 状态屏：射击电机状态行 ============ */
+#include <stdio.h>
+#include "daemon.h"
+
+int Shoot_StatusLines(char *dst, int max)
+{
+    int n = 0;
+
+    if ((dst == 0) || (max <= 0)) { return 0; }
+
+    if (loader != 0)
+    {
+        int32_t rpm  = (int32_t)(loader->measure.velocity * 60.0f / 6.28318f);
+        int32_t tq10 = (int32_t)(loader->measure.torque * 10.0f);
+        int32_t temp = (int32_t)loader->measure.T_Rotor;
+        uint8_t on   = (uint8_t)((loader->motor_daemon != 0) &&
+                                 DaemonIsOnline(loader->motor_daemon));
+        n += snprintf(dst + n, (size_t)(max - n), "$M,3,LOADER,%ld,%ld,%ld,%d\n",
+                      (long)rpm, (long)tq10, (long)temp, (int)on);
+    }
+
+    return n;
+}

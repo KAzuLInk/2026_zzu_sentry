@@ -23,6 +23,8 @@
 /* cmd应用包含的模块实例指针和交互信息存储*/
 #ifdef GIMBAL_BOARD // 对双板的兼容,条件编译
 #include "can_comm.h"
+#include "status_uart.h"   /* 2026-11-11: 电机状态 -> UART9 -> ESP32 屏 */
+#include "SEGGER_RTT.h"   /* 2026-11-11: 板间通信诊断打印 */
 static CANCommInstance *cmd_can_comm; // 双板通信
 static volatile float chassis_gyro_z;                 // 0x313接收值，rad/s
 static volatile float chassis_gyro_rx_timestamp_ms;   // 最近有效报文时间
@@ -547,6 +549,36 @@ void RobotCMDTask()
                                        ? chassis_fetch_data.chassis_gyro_z
                                        : 0.0f));
 #endif // GIMBAL_BOARD
+#ifdef GIMBAL_BOARD
+    /* ★ 2026-11-11 加：上下板通信 1Hz 诊断（RTT 读，避开 H7 的 D-Cache）
+     *   rx_frame = 收到的帧数     rx_ok = 拼成完整包的次数
+     *   online   = 1 表示对端(底盘板)在     tec 一直涨 = 没人 ACK（对端没上电/线断）
+     *   ep = error passive(1)  warn = 错误计数过 96(1)  bo = bus-off(1)*/
+    {
+        static uint32_t comm_dbg_cnt = 0;
+        if ((comm_dbg_cnt++ % 200u) == 0u)
+        {
+            FDCAN_ProtocolStatusTypeDef ps;
+            FDCAN_ErrorCountersTypeDef  ec;
+
+            (void)HAL_FDCAN_GetProtocolStatus(&hcan1, &ps);
+            (void)HAL_FDCAN_GetErrorCounters(&hcan1, &ec);
+
+            SEGGER_RTT_printf(0, "COMM rx_frame:%u rx_ok:%u online:%u | bo:%u ep:%u warn:%u tec:%u rec:%u lec:%u txid:0x%x | stx:%u\r\n",
+                              can_comm_rx_frame_cnt, can_comm_rx_ok_cnt,
+                              (uint32_t)CANCommIsOnline(cmd_can_comm),
+                              (uint32_t)ps.BusOff, (uint32_t)ps.ErrorPassive,
+                              (uint32_t)ps.Warning,
+                              (uint32_t)ec.TxErrorCnt, (uint32_t)ec.RxErrorCnt,
+                              (uint32_t)ps.LastErrorCode,
+                              (uint32_t)cmd_can_comm->can_ins->tx_id);
+        }
+    }
+#endif
+
+    /* 电机状态外发（内部 50Hz 限频，UART9 PD14/PD15 115200）*/
+    StatusUart_Task(DWT_GetTimeline_ms());
+
     SubGetMessage(shoot_feed_sub, &shoot_fetch_data);
     SubGetMessage(gimbal_feed_sub, &gimbal_fetch_data);
 #if defined(ONE_BOARD) || defined(GIMBAL_BOARD)
@@ -679,12 +711,22 @@ void RobotCMDTask()
     // else if (switch_is_up(rc_data[TEMP].rc.switch_left)) // 遥控器左侧开关状态为[上],键盘控制
     //     MouseKeySet();
 
-    RemoteControlSet(); // 遥控器控制，哨兵不需要键鼠，但是为了方便移植保留
+#if RC_DATA_ACQUISITION_ONLY
+    chassis_cmd_send.chassis_mode = CHASSIS_ZERO_FORCE;
+    chassis_cmd_send.vx = chassis_cmd_send.vy = chassis_cmd_send.wz = 0;
+    gimbal_cmd_send.gimbal_mode = GIMBAL_ZERO_FORCE;
+    shoot_cmd_send.friction_mode = FRICTION_OFF;
+    shoot_cmd_send.load_mode = LOAD_STOP;
+#else
+    RemoteControlSet();
+#endif
 
     // 根据gimbal的反馈值计算云台和底盘正方向的夹角,不需要传参,通过static私有变量完成
     CalcOffsetAngle();
 
+#if !RC_DATA_ACQUISITION_ONLY
     EmergencyHandler(); // 处理模块离线和遥控器急停等紧急情况
+#endif
 
     // 设置视觉发送数据,还需增加加速度和角速度数据|2026我不知道为什么没有这个数据还能正常发送,but it just works,先放在后续完善吧
     // VisionSetFlag(chassis_fetch_data.enemy_color,,chassis_fetch_data.bullet_speed)

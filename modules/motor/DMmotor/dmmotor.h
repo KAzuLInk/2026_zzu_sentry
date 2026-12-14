@@ -40,37 +40,90 @@ typedef struct
     uint16_t Kp;
     uint16_t Kd;
 }DMMotor_Send_s;
-typedef struct 
+/* 单次MIT保持测试统计，结果保留到下一次有效请求。角度rad，力矩N*m。 */
+typedef struct
 {
+    uint32_t test_id;
+    uint32_t hold_samples; // 只统计爬升结束后的控制采样
+    float scale;
+    float start_position;
+    float target_position;
+    float end_position;
+    float min_position;
+    float max_position;
+    float peak_speed;
+    float feedback_correction_sum;
+    float measured_torque_sum;
+} DM_MIT_Test_Stats_s;
+
+/* ==================== 位置/速度模式变量 ==================== */
+typedef struct
+{
+    float pid_ref;                  // 目标位置: 原生 POSVEL 模式下直接作为 p_des 发给电机
+    Motor_Working_Type_e stop_flag; // 停机标志
+} DM_PosVel_s;
+
+/* ==================== MIT 模式变量 ==================== */
+typedef struct
+{
+    uint8_t torque_control;        // 定点保持测试(一次性), 不复用旧速度目标
+    uint8_t pos_ctrl;              // 1=纯MIT位置模式: p_des=pid_ref, Kp/Kd可调, t_ff=重力前馈
+    volatile uint8_t request;      // 应用层单次测试请求
+    volatile uint8_t arm;          // MIT 使能
+    volatile float torque;         // MIT 力矩
+    volatile uint32_t update_tick; // 上次更新 tick
+    volatile uint32_t duration_ms; // 测试时长
+    volatile uint32_t exit_reason; // 1计时完成 2撤销请求 3离线 4错误态 5停止 6位移/速度 7参数
+    volatile float exit_position;
+    volatile float exit_velocity;
+    volatile uint32_t test_state; // 0空闲 1进行中 2完成 3保护退出
+    volatile uint32_t tx_start_tick;
+    volatile uint32_t tx_stop_tick;
+    volatile float hold_ref;           // 电机任务当前保持目标, rad
+    DM_MIT_Test_Stats_s stats;         // 单次MIT保持测试统计
+} DM_MIT_s;
+
+typedef struct
+{
+    /* ---------- 公共: 测量 / 使能 / 设置 ---------- */
     DM_Motor_Measure_s measure;
+    /* 2026-11-11：掉线重连标志。
+     * 由 DMMotorLostCallback（daemon 超时回调）置 1；
+     * 任务里检测到"反馈已恢复 + 本标志"时**补发一次**清错误和使能，然后清 0。
+     * 只在断线重连时补发，不做周期性重发。*/
+    volatile uint8_t need_reenable;
     Motor_Control_Setting_s motor_settings;
-    PIDInstance current_PID;
-    PIDInstance speed_PID;
-    PIDInstance angle_PID;
-    float *other_angle_feedback_ptr;
-    float *other_speed_feedback_ptr;
-    float *speed_feedforward_ptr;
-    float *current_feedforward_ptr;
-    float pid_ref;
-    Motor_Working_Type_e stop_flag;
+
+    /* ---------- 位置/速度模式变量 ---------- */
+    DM_PosVel_s posvel;
+
+    /* ---------- MIT 模式变量 ---------- */
+    DM_MIT_s mit;
+
+    /* ---------- 公共: CAN / 守护 / 诊断 ---------- */
     CANInstance *motor_can_instace;
-    DaemonInstance* motor_daemon;
+    DaemonInstance *motor_daemon;
     uint32_t lost_cnt;
+    volatile uint32_t rx_count;
+    volatile uint32_t last_rx_tick;
+    volatile uint32_t rx_max_gap_ms;
+
+    /* ---------- 公共: 范围 / 模式 / 寄存器 ---------- */
     float p_max;   // 位置映射范围
-    float v_max;   // 速度映射范围  
+    float v_max;   // 速度映射范围
     float t_max;   // 扭矩映射范围
-    float kp_max;   // Kp 范围上限
-    float kd_max;   // Kd 范围上限
+    float kp_max;  // Kp 范围上限
+    float kd_max;  // Kd 范围上限
     uint8_t native_mode;        // 目标控制模式
-    uint8_t cached_native_mode;  // 已确认切换成功的模式(0=未知)
+    uint8_t cached_native_mode; // 已确认切换成功的模式(0=未知)
     // 寄存器读写响应捕获
-    uint8_t  reg_pending;        // 1=等待响应中
-    uint8_t  reg_addr;           // 请求的寄存器地址
+    uint8_t reg_pending;        // 1=等待响应中
+    uint8_t reg_addr;           // 请求的寄存器地址
     union {
-        float    f;              // float型寄存器 (KP, KI, PMAX...)
-        uint32_t u32;            // uint32型寄存器 (CTRL_MODE, MST_ID...)
-    } reg_value;                 // 响应数据
-}DMMotorInstance;
+        float f;      // float型寄存器 (KP, KI, PMAX...)
+        uint32_t u32; // uint32型寄存器 (CTRL_MODE, MST_ID...)
+    } reg_value;      // 响应数据
+} DMMotorInstance;
 
 /* 手册原生控制模式 (寄存器0x0A) */
 #define DM_NATIVE_MODE_MIT      1

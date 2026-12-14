@@ -296,6 +296,35 @@ void DJIMotorControl()
         motor_controller = &motor->motor_controller;
         measure = &motor->measure;
         pid_ref = motor_controller->pid_ref; // 保存设定值,防止motor_controller->pid_ref在计算过程中被修改
+        if (motor->soft_limit_enable)
+        {
+            if (!DaemonIsOnline(motor->daemon))
+            {
+                motor->safety_fault = 1;
+                motor->safety_fault_stage = 0;
+                motor->safety_fault_value = 0.0f;
+            }
+            if (!(pid_ref == pid_ref) || pid_ref > 1e7f || pid_ref < -1e7f)
+            {
+                motor->safety_fault = 2;
+                motor->safety_fault_stage = 1;
+                motor->safety_fault_value = pid_ref;
+            }
+            if (measure->ecd < motor->soft_ecd_min || measure->ecd > motor->soft_ecd_max)
+            {
+                motor->safety_fault = 3;
+                motor->safety_fault_stage = 3;
+                motor->safety_fault_value = measure->ecd;
+            }
+        }
+        if (motor->stop_flag == MOTOR_STOP || motor->safety_fault)
+        {
+            motor_controller->angle_PID.Iout = 0;
+            motor_controller->speed_PID.Iout = 0;
+            motor_controller->current_PID.Iout = 0;
+            set = 0;
+            goto pack_motor_output;
+        }
         if (motor_setting->motor_reverse_flag == MOTOR_DIRECTION_REVERSE)
             pid_ref *= -1; // 设置反转
 
@@ -337,9 +366,21 @@ void DJIMotorControl()
             pid_ref *= -1;
 
         // 获取最终输出
+        if (!(pid_ref == pid_ref) || pid_ref > 32767.0f || pid_ref < -32767.0f)
+        {
+            if (motor->soft_limit_enable)
+            {
+                motor->safety_fault = 2;
+                motor->safety_fault_stage = 2;
+                motor->safety_fault_value = pid_ref;
+            }
+            pid_ref = 0.0f;
+        }
         set = (int16_t)pid_ref;
         
         // 分组填入发送数据
+pack_motor_output:
+        motor->set_value = set;
         group = motor->sender_group;
         num = motor->message_num;
                 if(motor->debug_flag==1)
@@ -353,7 +394,7 @@ void DJIMotorControl()
 
         // 若该电机处于停止状态,直接将buff置零
         if (motor->stop_flag == MOTOR_STOP)
-            memset(sender_assignment[group].tx_buff + 2 * num, 0, 16u);
+            memset(sender_assignment[group].tx_buff + 2 * num, 0, 2u);
     }
 
     // 遍历flag,检查是否要发送这一帧报文

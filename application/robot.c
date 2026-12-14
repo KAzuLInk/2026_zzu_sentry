@@ -2,6 +2,13 @@
 #include "robot.h"
 #include "robot_def.h"
 #include "robot_task.h"
+#include "SEGGER_RTT.h"
+
+volatile uint32_t robot_diag_stage;
+volatile uint32_t robot_diag_cmd_max_ms;
+volatile uint32_t robot_diag_gimbal_max_ms;
+volatile uint32_t robot_diag_shoot_max_ms;
+volatile uint32_t robot_diag_gap_max_ms;
 
 // 编译warning,提醒开发者修改机器人参数
 #ifndef ROBOT_DEF_PARAM_WARNING
@@ -52,9 +59,31 @@ void RobotInit()
 void RobotTask()
 {
 #if defined(ONE_BOARD) || defined(GIMBAL_BOARD)
+    static uint32_t previous, log_tick;
+    uint32_t now = HAL_GetTick();
+    uint32_t gap = now-previous;
+    if (previous && gap > robot_diag_gap_max_ms) robot_diag_gap_max_ms=gap;
+    previous=now;
+    robot_diag_stage=1;
     RobotCMDTask();
+    uint32_t elapsed=HAL_GetTick()-now;
+    if(elapsed > robot_diag_cmd_max_ms) robot_diag_cmd_max_ms=elapsed;
+    now=HAL_GetTick(); robot_diag_stage=2;
     GimbalTask();
+    elapsed=HAL_GetTick()-now;
+    if(elapsed > robot_diag_gimbal_max_ms) robot_diag_gimbal_max_ms=elapsed;
+    now=HAL_GetTick(); robot_diag_stage=3;
     ShootTask();
+    elapsed=HAL_GetTick()-now;
+    if(elapsed > robot_diag_shoot_max_ms) robot_diag_shoot_max_ms=elapsed;
+    robot_diag_stage=0;
+    if(HAL_GetTick()-log_tick >= 1000)
+    {
+        SEGGER_RTT_printf(0,"ROBOTTIME,ms:%u,gap:%u,cmd:%u,gimbal:%u,shoot:%u\n",
+            HAL_GetTick(),robot_diag_gap_max_ms,robot_diag_cmd_max_ms,
+            robot_diag_gimbal_max_ms,robot_diag_shoot_max_ms);
+        log_tick=HAL_GetTick();
+    }
 #endif
 
 #if defined(ONE_BOARD) || defined(CHASSIS_BOARD)
