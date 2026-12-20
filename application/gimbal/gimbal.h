@@ -3,59 +3,53 @@
 
 #include <stdint.h>
 
-/** 把云台三轴状态拼成 ESP32 屏用的文本行（见 application/status_uart.h）
- *  @return 写入的字符数（负数表示没写） */
+/**
+ * @brief 将大 Yaw、Pitch、小 Yaw 的三行状态写入 ESP32 串口缓冲区。
+ * @param dst 输出缓冲区，末字段表示电机实例是否存在，不代表电机在线。
+ * @param max 缓冲区容量（字节），包含字符串结束符。
+ * @return 完整写入的字符数（不含结束符）；参数无效、写入失败或截断时返回 0。
+ */
 int Gimbal_StatusLines(char *dst, int max);
 
-/**
- * @brief 初始化云台,会被RobotInit()调用
- *
- */
+/* ==================== 初始化与周期控制 ==================== */
+
+/** @brief 初始化三轴电机与 PID，由 RobotInit 调用。 */
 void GimbalInit();
 
-/**
- * @brief 云台任务
- *
- */
+/** @brief 执行一次云台状态机，更新 Yaw 和 Pitch 的控制目标。 */
 void GimbalTask();
 
-/**
- * @brief 更新底盘绕Z轴角速度，供大yaw惯性自稳前馈使用
- * @param yaw_rate_rad_s 底盘IMU角速度 (rad/s)
- */
+/** @brief 更新底盘绕 Z 轴的角速度（rad/s），供大 Yaw 速度环做前馈补偿。 */
 void GimbalSetChassisYawRate(float yaw_rate_rad_s);
 
+/* ==================== 视觉对准与电机反馈 ==================== */
+
 /**
- * @brief 判断视觉目标是否已经进入允许开火的角度窗口
- * @param tolerance_deg yaw、pitch 允许误差（度）
- * @return 1=视觉锁敌且两轴均到位，0=未锁敌或未到位
+ * @brief 以同一角度容差判断枪口方向和 Pitch 位置是否对准视觉目标。
+ * @param tolerance_deg 两轴允许的绝对误差（°）。
+ * @return 视觉锁定且两轴均在容差内时返回 1，否则返回 0。
  */
 uint8_t GimbalVisionTargetAligned(float tolerance_deg);
 
 /**
- * @brief 获取云台 yaw/pitch 电机反馈（供视觉回传 0x11 使用）
- * @param speed [out] 2 电机转速 (rad/s × 100)
- * @param pos   [out] 2 电机位置 (rad × 1000, 即 mrad)
- * @param cur   [out] 2 电机力矩 (Nm × 1000, 即 mNm)
+ * @brief 读取视觉回传帧 0x11 的电机反馈。下标 0 为大 Yaw，下标 1 为 Pitch。
+ * @param[out] speed 角速度（rad/s × 100）。
+ * @param[out] pos   电机位置（mrad）。
+ * @param[out] cur   电机力矩（mN·m），沿用协议字段名 cur。
  */
 void GimbalGetMotorFeedback(int16_t speed[2], int32_t pos[2], int16_t cur[2]);
 
-/**
- * @brief 获取云台 pitch 轴电机位置（供视觉回传 0x12 的 small_pitch 字段使用）
- * @return pitch 电机位置 (rad)
- */
+// 由反馈任务在同一个短临界区内读取电机数据和对应的 CAN 接收时间。
+void GimbalGetSampleTimes(uint64_t *big_yaw, uint64_t *small_yaw, uint64_t *pitch);
+
+/** @brief 返回 Pitch 电机位置（rad），对应视觉回传帧 0x12 的 small_pitch。 */
 float GimbalGetPitchPosition(void);
 
-/**
- * @brief 获取大yaw电机单圈角度（供底盘移动坐标变换使用）
- * @return 相对底盘+Vx的有符号角度（度，-180~180）
- */
+/** @brief 返回大 Yaw 相对底盘 +Vx 的单圈角度，范围为 [-180°, 180°)。 */
 float GimbalGetYawSingleRoundAngle(void);
 
-/**
- * @brief 获取小yaw(GM6020)相对中心(1300ecd)的偏转角（供视觉回传 0x12 的 small_yaw 字段使用）
- * @return 偏转角 (度)，右正左负
- */
+/** @brief 返回小 Yaw 相对 SMALL_YAW_ECD_CENTER 的偏角（°），对应 0x12 的 small_yaw。 */
 float GimbalGetSmallYawPosition(void);
+float GimbalGetImuYawDegrees(void);
 
-#endif // GIMBAL_H
+#endif  // GIMBAL_H

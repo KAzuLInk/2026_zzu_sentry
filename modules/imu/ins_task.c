@@ -12,6 +12,7 @@
  ******************************************************************************
  */
 #include "ins_task.h"
+#include "sample_clock.h"
 #include "controller.h"
 #include "QuaternionEKF.h"
 #include "spi.h"
@@ -120,6 +121,13 @@ attitude_t *INS_Init(void)
     return (attitude_t *)&INS.Gyro; // @todo: 这里偷懒了,不要这样做! 修改INT_t结构体可能会导致异常,待修复.
 }
 
+static uint64_t ins_sample_us;
+
+uint64_t INS_GetSampleTimeUs(void)
+{
+    return ins_sample_us;
+}
+
 /* 注意以1kHz的频率运行此任务 */
 void INS_Task(void)
 {
@@ -133,6 +141,7 @@ void INS_Task(void)
     if ((count % 1) == 0)
     {
         BMI088_Read(&BMI088);
+        uint64_t sample_us = SampleClockUs();  // SPI 读取完成，不含后续姿态解算耗时
 
         INS.Accel[X] = BMI088.Accel[X];
         INS.Accel[Y] = BMI088.Accel[Y];
@@ -172,6 +181,7 @@ void INS_Task(void)
         INS.Roll = QEKF_INS.Roll;
         INS.Gyro[2] = QEKF_INS.Gyro[2];
         INS.YawTotalAngle = QEKF_INS.YawTotalAngle;
+        ins_sample_us = sample_us;
 
     }
 

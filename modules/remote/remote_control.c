@@ -20,8 +20,10 @@ static uint8_t rc_init_flag = 0; // 遥控器初始化标志位
 // 遥控器拥有的串口实例,因为遥控器是单例,所以这里只有一个,就不封装了
 static USARTInstance *rc_usart_instance;
 static DaemonInstance *rc_daemon_instance;
-static uint8_t sbus_stream[SBUS_FRAME_SIZE * 3u];
+#ifdef SBUS
+static uint8_t  sbus_stream[SBUS_FRAME_SIZE * 3u];
 static uint16_t sbus_stream_len;
+#endif
 
 #ifdef DBUS
 /**
@@ -372,8 +374,15 @@ static void RemoteControlRxCallback()
         sbus_stream_len -= SBUS_FRAME_SIZE;
     }
 #else
-    DaemonReload(rc_daemon_instance);
+    // DBUS 没有帧头。短帧不能拼上上次的尾部，也不能延长遥控器在线时间。
+    if (rc_usart_instance->recv_size != REMOTE_CONTROL_FRAME_SIZE)
+    {
+        rc_ctrl[TEMP].rc.switch_left  = 0;
+        rc_ctrl[TEMP].rc.switch_right = 0;
+        return;
+    }
     sbus_to_rc(rc_usart_instance->recv_buff);
+    DaemonReload(rc_daemon_instance);
 #endif
 }
 

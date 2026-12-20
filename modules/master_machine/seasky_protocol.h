@@ -6,7 +6,7 @@
 #include <string.h>
 
 #define PROTOCOL_CMD_ID 0XA5
-#define SEASKY_MAX_PAYLOAD_LEN 128 // 单帧 payload 上限（当前最大为底盘反馈 32B）
+#define SEASKY_MAX_PAYLOAD_LEN 128 // 单帧 payload 上限
 
 /* ==================== 旧协议（已废弃，仅注释保留） ==================== */
 /*
@@ -54,6 +54,7 @@ uint16_t get_protocol_info(uint8_t *rx_buf,			 // 接收到的原始数据
 #define MSG_ID_GIMBAL_CTRL  0x02 /* 云台控制 flags+yaw+pitch */
 #define MSG_ID_SHOOT_CTRL   0x03 /* 发射控制 fire_mode+fire_speed+bullet_type */
 #define MSG_ID_FIX_CTRL     0x05 /* 综合控制 flags+yaw+pitch+fire+vx+vy+vz */
+#define MSG_ID_SYNC_REPLY   0x06 /* session + seq + t1 + t2 + t3 */
 #define MSG_ID_HEARTBEAT    0x0F /* 心跳包（空负载） */
 
 /* 消息 ID：电控(本机) -> 主控(上位机) */
@@ -62,6 +63,12 @@ uint16_t get_protocol_info(uint8_t *rx_buf,			 // 接收到的原始数据
 #define MSG_ID_IMU           0x12 /* IMU 数据 6×float */
 #define MSG_ID_BATTERY       0x13 /* 电池 voltage+current+capacity */
 #define MSG_ID_ROBOT_STATUS  0x14 /* 状态 mode+hp+error */
+#define MSG_ID_SYNC_START    0x15 /* 新一轮同步：轮次、拨杆模式 */
+#define MSG_ID_SYNC_PROBE    0x16 /* 同步请求：轮次、序号、下位机发送时间 */
+#define MSG_ID_TIMED_GIMBAL  0x17 /* 云台快照、四路时间戳和时差 */
+// USB 测试请求携带小端 uint32_t 序号，上位机立即写回一个裸字节。
+#define USB_TEST_ACK         0x01  // 仅在 V1 帧外有效
+#define MSG_ID_USB_ECHO      0x1E
 #define MSG_ID_HEARTBEAT_ACK 0x1F /* 心跳响应（空负载） */
 /* MSG_ID_REFEREE 0x20 已废弃：裁判/哨兵状态改由 0x13(电池)+0x14(状态) 回传 */
 

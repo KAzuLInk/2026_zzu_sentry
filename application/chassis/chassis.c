@@ -146,6 +146,13 @@ void ChassisInit()
     chassis_motor_config.can_init_config.tx_id = 1; // 右后轮电调 ID
     chassis_motor_config.controller_setting_init_config.motor_reverse_flag = MOTOR_DIRECTION_REVERSE;
     motor_rb = DJIMotorInit(&chassis_motor_config);
+#ifdef DBUS
+    // 上电默认就是零力模式，首帧到达前不会产生模式切换事件。
+    DJIMotorStop(motor_lf);
+    DJIMotorStop(motor_rf);
+    DJIMotorStop(motor_lb);
+    DJIMotorStop(motor_rb);
+#endif
 
     referee_data = UITaskInit(&huart1, &ui_data); // 裁判系统初始化,会同时初始化UI
 
@@ -196,7 +203,7 @@ void ChassisInit()
         .octave = OCTAVE_2,
     };
     buzzerc = BuzzerRegister(&buzzer);
-#ifdef ONE_BOARD
+#if defined(ONE_BOARD) && defined(SBUS)
     rc_data = RemoteControlInit(&huart5); // 仅单板在此初始化遥控器,双板时遥控器插在云台板上
 #endif
 #ifdef ONE_BOARD // 单板控制整车,则通过pubsub来传递消息
@@ -369,14 +376,8 @@ void ChassisTask()
     SubGetMessage(chassis_sub, &chassis_cmd_recv);
     SubGetMessage(chassis_power_sub, &chassis_power_recv);
     SubGetMessage(gimbal_feed_sub, &gimbal_fetch_data);
-    // ====== 在 L240 行（SubGetMessage(gimbal_feed_sub, ...)）之后插入 ======
-
-    // // ★ 底盘测试硬编码：覆盖默认的全零值
-    // chassis_cmd_recv.chassis_mode = CHASSIS_NO_FOLLOW;  // 改为非零力模式
-    // chassis_cmd_recv.vx = 5000;   // 前进速度，单位 °/s；改这个值调速度
-    // chassis_cmd_recv.vy = 0;      // 左右
-    // chassis_cmd_recv.wz = 0;      // 旋转
-    // ★ 遥控器控制
+    // DBUS 单板直接使用 CMD 发布的模式，不能再从摇杆覆盖视觉或失能指令。
+#ifdef SBUS
 #if RC_DATA_ACQUISITION_ONLY
     chassis_cmd_recv.chassis_mode = CHASSIS_ZERO_FORCE;
     chassis_cmd_recv.vx = 0;
@@ -405,8 +406,8 @@ void ChassisTask()
     }
 #endif
 
-// ====== 插入结束，下面不改 ======
-#endif
+#endif  // SBUS
+#endif  // ONE_BOARD
 #ifdef CHASSIS_BOARD
     // 在线且有新帧 → 更新指令；在线但本周期无新帧 → 保持上一帧(不清零,避免卡顿)
     if (CANCommIsOnline(chasiss_can_comm) && chasiss_can_comm->update_flag)

@@ -1,74 +1,56 @@
-/**
- * @file    status_uart.c
- * @brief   电机状态 -> UART9 -> ESP32 状态屏（见 status_uart.h 的协议说明）
- *
- * 设计取舍：
- *   · 用 **UART9 (PD14/PD15, 115200)**：这对串口在 main.c 里已初始化，但应用层
- *     没有任何模块使用（nav 那行是注释掉的），所以拿来发状态最安全，不影响
- *     遥控(ued  huart5)/裁判系统(huart1)/视觉(huart7)。
- *   · 用 HAL_UART_Transmit 阻塞发送，单帧 ~50 字节 @115200 ≈ 4.3ms。
- *     50Hz 发一次 = 每 20ms 阻塞 4.3ms —— 对 200Hz 的 RobotCMDTask 偏重，
- *     所以频率降到 50Hz 并用"非阻塞状态机"：上一条发完才发下一条。
- *   · 数据全部来自各模块的公开 getter，不直接摸电机结构体（低耦合）。
- */
 #include "status_uart.h"
-
-#if ENABLE_STATUS_UART
-
+#include "robot_def.h"
+#if ENABLE_STATUS_UART && defined(GIMBAL_BOARD)
 #include "usart.h"
-#include "general_def.h"
-#include "bsp_dwt.h"
 #include "gimbal.h"
 #include "shoot.h"
+#include "ins_task.h"
+#include "sample_clock.h"
+#include <math.h>
 #include <stdio.h>
-#include <string.h>
 
-volatile uint32_t status_uart_sent = 0;
+volatile uint32_t status_uart_sent;
 
-/* 非阻塞发送用 */
-static uint8_t  s_busy = 0;
-static char     s_buf[256];
-static float    s_last_tx_ms = 0;
-
-/** 拼一行：$M,id,NAME,rpm,cur_x10,temp,on */
-static int fmt_motor(char *dst, int id, const char *name,
-                     int32_t rpm, int32_t cur_x10, int32_t temp, uint8_t online)
+static int fresh(uint64_t now, uint64_t sample)
 {
-    return snprintf(dst, 64, "$M,%d,%s,%ld,%ld,%ld,%d\n",
-                    id, name, (long)rpm, (long)cur_x10, (long)temp, (int)online);
+    return sample && now - sample < 1000000ULL;
 }
 
-void StatusUart_SendOnce(void)
+static long tenths(float value)
 {
-    int n = 0;
-
-    if (s_busy) { return; }            /* 上一帧还没发完，跳过这次 */
-
-    /* ---- 云台三轴 ---- */
-    n += Gimbal_StatusLines(&s_buf[n], (int)sizeof(s_buf) - n);
-
-    /* ---- 射击（发射/摩擦轮/拨弹）---- */
-    n += Shoot_StatusLines(&s_buf[n], (int)sizeof(s_buf) - n);
-
-    if (n <= 0) { return; }
-    if (n > (int)sizeof(s_buf)) { n = (int)sizeof(s_buf); }
-
-    s_busy = 1;
-    /* 超时 5ms：正常 50 字节@115200 只要 4.3ms；超时就放弃这一帧，避免拖住任务 */
-    if (HAL_UART_Transmit(&huart9, (uint8_t *)s_buf, (uint16_t)n, 5) == HAL_OK) {
-        status_uart_sent++;
-    }
-    s_busy = 0;
+    return isfinite(value) && fabsf(value) < 10000000.0f ? lroundf(value * 10.0f) : 0;
 }
 
-void StatusUart_Task(float now_ms)
+void StatusUart_Task(unsigned mode, float vx, float vy, float wz)
 {
-    const float period = 1000.0f / (float)STATUS_UART_HZ;
+    static uint32_t last_ms;
+    static char frame[160];
+    uint32_t ms = HAL_GetTick();
+    if (ms - last_ms < 50 || huart7.gState != HAL_UART_STATE_READY)
+        return;
+    last_ms = ms;
 
-    if ((now_ms - s_last_tx_ms) < period) { return; }
-    s_last_tx_ms = now_ms;
-
-    StatusUart_SendOnce();
+    uint64_t big_us, small_us, pitch_us;
+    uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    GimbalGetSampleTimes(&big_us, &small_us, &pitch_us);
+    uint64_t imu_us = INS_GetSampleTimeUs();
+    float pitch = GimbalGetPitchPosition() * 57.2957795f;
+    float big = GimbalGetImuYawDegrees();
+    float small = GimbalGetSmallYawPosition();
+    __set_PRIMASK(mask);
+    uint64_t now = SampleClockUs();
+    unsigned valid = (fresh(now, pitch_us) && isfinite(pitch)) |
+                     (fresh(now, big_us) << 1) |
+                     ((fresh(now, small_us) && isfinite(small)) << 2) |
+                     ((INS_init_done && fresh(now, imu_us) && isfinite(big)) << 3);
+    int n = snprintf(frame, sizeof(frame), "$S,%u,%u,%ld,%ld,%ld,%ld,%ld,%ld\n",
+                     mode, valid, tenths(pitch), tenths(big), tenths(small),
+                     tenths(vx), tenths(vy), tenths(wz));
+    if (n <= 0 || n >= (int)sizeof(frame)) return;
+    int extra = Shoot_StatusLines(frame + n, sizeof(frame) - n);
+    if (extra > 0 && extra < (int)sizeof(frame) - n) n += extra;
+    if (HAL_UART_Transmit_IT(&huart7, (uint8_t *)frame, n) == HAL_OK)
+        ++status_uart_sent;
 }
-
-#endif /* ENABLE_STATUS_UART */
+#endif

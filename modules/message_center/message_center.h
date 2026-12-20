@@ -1,12 +1,11 @@
 /**
  * @file message_center.h
  * @author NeoZeng neozng1@hnu.edu.cn
- * @brief 这是一个伪pubsub机制,仅对应用之间的通信进行了隔离
+ * @brief 进程内消息中心。每个订阅者通过独立队列接收同一话题的消息。
  * @version 0.1
  * @date 2022-11-30
  *
  * @copyright Copyright (c) 2022
- *
  */
 
 #ifndef PUBSUB_H
@@ -14,72 +13,63 @@
 
 #include "stdint.h"
 
-#define MAX_TOPIC_NAME_LEN 32 // 最大的话题名长度,每个话题都有字符串来命名
-#define MAX_TOPIC_COUNT 12    // 最多支持的话题数量
-#define QUEUE_SIZE 1
+#define MAX_TOPIC_NAME_LEN 32  // 话题名长度必须小于此值，单位为字节
+#define MAX_TOPIC_COUNT    12  // 话题数量常量
+#define QUEUE_SIZE         1   // 每个订阅者可保留的消息条数
 
+// 每个订阅者独立维护队列和读写位置。
 typedef struct mqt
 {
-    /* 用数组模拟FIFO队列 */
-    void *queue[QUEUE_SIZE];
-    uint8_t data_len;
-    uint8_t front_idx;
-    uint8_t back_idx;
-    uint8_t temp_size; // 当前队列长度
+    void   *queue[QUEUE_SIZE];  // 各槽位的消息存储地址
+    uint8_t data_len;           // 单条消息的字节数
+    uint8_t front_idx;          // 下一条待读消息的位置
+    uint8_t back_idx;           // 下一条消息的写入位置
+    uint8_t temp_size;          // 未读消息条数
 
-    /* 指向下一个订阅了相同的话题的订阅者的指针 */
-    struct mqt *next_subs_queue; // 使得发布者可以通过链表访问所有订阅了相同话题的订阅者
+    struct mqt *next_subs_queue;  // 同一话题的下一位订阅者
 } Subscriber_t;
 
-/**
- * @brief 发布者类型.每个发布者拥有发布者实例,并且可以通过链表访问所有订阅了自己发布的话题的订阅者
- *
- */
+// 每个话题对应一个发布者节点，节点持有该话题的订阅者链表。
 typedef struct ent
 {
-    /* 话题名称 */
-    char topic_name[MAX_TOPIC_NAME_LEN + 1]; // 1个字节用于存放字符串结束符 '\0'
-    uint8_t data_len;                        // 该话题的数据长度
-    /* 指向第一个订阅了该话题的订阅者,通过链表访问所有订阅者 */
-    Subscriber_t *first_subs;
-    /* 指向下一个Publisher的指针 */
-    struct ent *next_topic_node;
-    uint8_t pub_registered_flag; // 用于标记该发布者是否已经注册
+    char    topic_name[MAX_TOPIC_NAME_LEN + 1];  // 预留字符串结束符的位置
+    uint8_t data_len;                            // 单条消息的字节数
+
+    Subscriber_t *first_subs;           // 订阅者链表的首节点
+    struct ent   *next_topic_node;      // 话题链表的下一节点
+    uint8_t       pub_registered_flag;  // 发布者注册标记
 } Publisher_t;
 
 /**
- * @brief 订阅name的话题消息
- *
- * @param name 话题名称
- * @param data_len 消息长度,通过sizeof()获取
- * @return Subscriber_t* 返回订阅者实例
+ * @brief 为指定话题创建一个独立的订阅队列。
+ * @param name 话题名称。
+ * @param data_len 单条消息的字节数，同一话题须保持一致。
+ * @return 新建的订阅者。
  */
 Subscriber_t *SubRegister(char *name, uint8_t data_len);
 
 /**
- * @brief 注册成为消息发布者
- *
- * @param name 发布者发布的话题名称(话题)
- * @return Publisher_t* 返回发布者实例
+ * @brief 注册话题，已存在的同名话题复用原节点。
+ * @param name 话题名称。
+ * @param data_len 单条消息的字节数，同一话题须保持一致。
+ * @return 话题对应的发布者。
  */
 Publisher_t *PubRegister(char *name, uint8_t data_len);
 
 /**
- * @brief 获取消息
- *
- * @param sub 订阅者实例指针
- * @param data_ptr 数据指针,接收的消息将会放到此处
- * @return uint8_t 返回值为0说明没有新的消息(消息队列为空),为1说明获取到了新的消息
+ * @brief 取出一条未读消息。
+ * @param sub 订阅者。
+ * @param data_ptr 接收缓冲区，至少能容纳一条消息。
+ * @return 取到消息时返回 1，队列为空时返回 0。
  */
 uint8_t SubGetMessage(Subscriber_t *sub, void *data_ptr);
 
 /**
- * @brief 发布者给所有订阅了话题的订阅者推送消息
- *
- * @param pub 发布者实例指针
- * @param data_ptr 指向要发布的数据的指针
- * @return uint8_t 新消息成功推送给几个订阅者
+ * @brief 将消息分别复制到各订阅队列。队列已满时丢弃最旧的消息。
+ * @param pub 发布者。
+ * @param data_ptr 待发送的消息地址。
+ * @return 当前实现固定返回 1，包括没有订阅者的情况。
  */
 uint8_t PubPushMessage(Publisher_t *pub, void *data_ptr);
 
-#endif // !PUBSUB_H
+#endif  // PUBSUB_H

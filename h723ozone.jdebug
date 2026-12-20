@@ -33,6 +33,7 @@ void OnProjectLoad (void) {
   //
   // User settings
   //
+  Project.SetTerminalLogFile ("$(ProjectDir)/jlink_rtt.log");
   Project.SetOSPlugin ("C:\Program Files\SEGGER\Ozone\Plugins\OS\FreeRTOSPlugin_CM7.js");
 // Project.AddPathSubstitute("E:/浏览器下载/2026_zzu_sentry-main/2026_zzu_sentry-main", "$(ProjectDir)");
   File.Open ("$(ProjectDir)/build/Basic_Framework_MC02.elf");

@@ -1,5 +1,6 @@
 #include "dji_motor.h"
 #include "general_def.h"
+#include "sample_clock.h"
 #include "bsp_dwt.h"
 #include "bsp_log.h"
 
@@ -161,6 +162,7 @@ static void DecodeDJIMotor(CANInstance *_instance)
     DJIMotorInstance *motor = (DJIMotorInstance *)_instance->id;
     DJI_Motor_Measure_s *measure = &motor->measure; // measure要多次使用,保存指针减小访存开销
 
+    motor->sample_us = SampleClockUs();
     DaemonReload(motor->daemon);
     motor->dt = DWT_GetDeltaT(&motor->feed_cnt);
 

@@ -10,6 +10,7 @@
 #include "servo_motor.h"
 
 #include "remote_control.h"
+#include "robot_cmd.h"
 
 #define TORQUE_THRESHOLD  3.0f  // 卡弹扭矩阈值 N·m，实测调（太低会误判正常顶弹为卡弹）
 #define REVERSE_SPEED     -5.0f  // 回转速度 rad/s（负=反转）
@@ -57,6 +58,24 @@ extern RC_ctrl_t *rc_data;//遥控器，主要是左边滚轮
 // dwt定时,计算冷却用
 static float hibernate_time = 0, dead_time = 0;
 
+
+#ifdef DBUS
+// 整车失能或切换控制源时，丢弃上个模式尚未结束的单发和反转。
+static void StopShootOutputs(void)
+{
+    DJIMotorStop(friction_l);
+    DJIMotorStop(friction_r);
+    DMMotorStop(loader);
+    DJIMotorSetRef(friction_l, 0);
+    DJIMotorSetRef(friction_r, 0);
+    DMMotorSetRef(loader, 0);
+
+    single_shot_pending = 0;
+    single_shot_active  = 0;
+    friction_was_on     = 0;
+    loader_state        = LOADER_NORMAL;
+}
+#endif
 
 void ShootInit()
 {
@@ -164,7 +183,10 @@ void ShootInit()
         .can_init_config = {.can_handle = &hcan2,.tx_id = 0x01,.rx_id = 0x11},
     };
     loader = DMMotorInit(&dm_config);
-    DMMotorSetRef(loader,0);
+    DMMotorSetRef(loader, 0);
+#ifdef DBUS
+    StopShootOutputs();
+#endif
 
 
     // shoot_pub = PubRegister("shoot_feed", sizeof(Shoot_Upload_Data_s));
@@ -176,7 +198,27 @@ void ShootInit()
 void ShootTask()
 {
     // 从cmd获取控制数据(robot_cmd已综合视觉shoot + 遥控器拨轮)
+#ifdef DBUS
+    static SentryMode_e previous_mode = SENTRY_DISABLED;
+    SentryMode_e mode = RobotCMDMode();
+    uint8_t received  = SubGetMessage(shoot_sub, &shoot_cmd_recv);
+
+    // 停机优先于卡弹反转和单发计时。没有新命令时也不沿用旧输出。
+    if (!received || mode == SENTRY_DISABLED || shoot_cmd_recv.shoot_mode != SHOOT_ON)
+    {
+        StopShootOutputs();
+        previous_mode = SENTRY_DISABLED;
+        return;
+    }
+    if (mode != previous_mode)
+    {
+        StopShootOutputs();
+        previous_mode = mode;
+    }
+    DMMotorEnable(loader);
+#else
     SubGetMessage(shoot_sub, &shoot_cmd_recv);
+#endif
 
     // LOAD_1_BULLET 是单周期事件，先锁存，避免摩擦轮未就绪或卡弹反转时丢失。
     if (shoot_cmd_recv.load_mode == LOAD_1_BULLET)

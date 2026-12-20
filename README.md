@@ -76,7 +76,8 @@ make download_jlink  # J-Link 烧录
 ├── application/           # 机器人应用层
 │   ├── robot.c/h          # 机器人初始化与任务调度
 │   ├── robot_def.h        # 整机参数与数据结构定义
-│   ├── robot_task.h       # RTOS 任务配置
+│   ├── robot_task.c/h     # RTOS 任务配置和周期状态机
+│   ├── robot_boot.c       # 可选开机音效（未启用）
 │   ├── cmd/               # 指令分发（遥控/视觉 → 底盘/云台/射击）
 │   ├── chassis/           # 麦轮运动学 + 功率限制
 │   ├── gimbal/            # 云台双轴控制（IMU 反馈）
@@ -94,20 +95,21 @@ make download_jlink  # J-Link 烧录
 ```text
 main() → HAL_Init() → MX_外设_Init() → RobotInit()
   ├── BSPInit()          # DWT + RTT 日志
-  ├── 各模块 Init()       # 遥控/裁判系统/视觉/电机/IMU...
+  ├── InitApplications() # 按当前板型初始化应用
   └── OSTaskInit()       # 创建 FreeRTOS 任务
 → osKernelStart()        # 启动调度器
 ```
 
 ### FreeRTOS 任务
 
-| 任务 | 频率 | 说明 |
+[应用层任务入口](application/robot_task.c) 创建下列四个周期线程。每轮执行后调用 `osDelay`，实际周期还包括执行和调度耗时。线程状态和计时字段见[应用层导航](application/application.md)。
+
+| 任务 | 每轮等待 | 说明 |
 | ---- | ---- | ---- |
-| **INS Task** | 1kHz | BMI088 数据读取 + 四元数 EKF 姿态解算 |
-| **Motor Task** | 1kHz | 所有电机 PID 级联控制 |
-| **Robot Task** | 100Hz | 主控制循环：指令分发 → 云台 → 射击 → 底盘 |
-| **UI Task** | 200Hz | 裁判系统 UI 更新 + 数据转发 |
-| **Daemon Task** | 100Hz | 模块在线检测 + 蜂鸣器报警 |
+| INS | 1 ms | 传感器读取与姿态解算 |
+| Motor | 1 ms | 电机任务 |
+| Daemon | 10 ms | 模块在线检测、总线状态处理和蜂鸣器提示 |
+| Robot | 10 ms | 按板型调度应用任务 |
 
 ### 应用间通信
 

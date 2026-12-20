@@ -16,6 +16,7 @@ static inline float PitchGravityModel(float q_rad)
 #endif
 #include "memory.h"
 #include "general_def.h"
+#include "sample_clock.h"
 #include "user_lib.h"
 #include "cmsis_os.h"
 #include "string.h"
@@ -431,6 +432,7 @@ static void DMMotorDecode(CANInstance *motor_can)
 
     uint16_t tmp;
     DM_Motor_Measure_s *measure = &(motor->measure);
+    motor->sample_us = SampleClockUs();
     uint32_t now_tick = HAL_GetTick();
     uint32_t gap = now_tick - motor->last_rx_tick;
     if (motor->rx_count && gap > motor->rx_max_gap_ms) motor->rx_max_gap_ms = gap;
@@ -525,7 +527,7 @@ void DMMotorEnable(DMMotorInstance *motor)
     motor->posvel.stop_flag = MOTOR_ENALBED;
 }
 
-void DMMotorStop(DMMotorInstance *motor)//不使用使能模式是因为需要收到反??
+void DMMotorStop(DMMotorInstance *motor)
 {
     motor->posvel.stop_flag = MOTOR_STOP;
 }
@@ -634,6 +636,7 @@ void DMMotorTask(void const *argument)
     float torque_hold_offset = 0.0f;
     uint8_t comparison_ready = 0;
     uint8_t trajectory_selected = 0;
+    uint8_t stopped = 0;  // 失能期间只发 0xFD，恢复时重新使能一次
 
     dm_mark(motor, 1u);          /* 阶段 1：任务已进入 */
     dm_diag_task_loop = 0;
@@ -655,7 +658,9 @@ void DMMotorTask(void const *argument)
 #endif
     }
 
-    if (motor->mit.torque_control) goto dm_control_loop;
+    // 上电处于失能档时，不能先发送使能帧再等待应用任务纠正。
+    if (motor->posvel.stop_flag == MOTOR_STOP || motor->mit.torque_control)
+        goto dm_control_loop;
     // 清错??
     DMMotorSetMode(DM_CMD_CLEAR_ERROR, motor);
     osDelay(1);
@@ -718,6 +723,32 @@ dm_control_loop:
     dm_mark(motor, 4u);          /* stage 4: entering loop */
     while (1)
     {
+        // MIT 全零数据帧对应负满量程前馈，不能用它代替协议失能帧。
+        // 在重连、位置控制和测试分支之前拦截，失能期间持续查询反馈。
+        if (motor->posvel.stop_flag == MOTOR_STOP)
+        {
+            DMMotorSetMode(DM_CMD_RESET_MODE, motor);
+            motor->mit.arm     = 0;
+            motor->mit.request = 0;
+            torque_was_armed   = 0;
+            stopped            = 1;
+            osDelay(2);
+            continue;
+        }
+        if (stopped)
+        {
+            if (!motor->mit.torque_control)
+            {
+                DMMotorSetMode(DM_CMD_CLEAR_ERROR, motor);
+                osDelay(1);
+                if (motor->posvel.stop_flag == MOTOR_STOP)
+                    continue;
+                DMMotorSetMode(DM_CMD_MOTOR_MODE, motor);
+                motor->need_reenable = 0;
+            }
+            stopped = 0;
+        }
+
         dm_mark(motor, 9u);      /* stage 9: loop running */
         dm_diag_task_loop++;
         uint32_t now_tick = HAL_GetTick();
@@ -772,6 +803,8 @@ dm_control_loop:
         {
             DMMotorSetMode(DM_CMD_CLEAR_ERROR, motor);
             osDelay(1);
+            if (motor->posvel.stop_flag == MOTOR_STOP)
+                continue;
             DMMotorSetMode(DM_CMD_MOTOR_MODE, motor);
             motor->need_reenable = 0u;
             dm_re_enable++;          /* 计数 = 重连补发次数（不是周期发送次数）*/
@@ -1067,9 +1100,6 @@ dm_control_loop:
             motor_send_mailbox.Kd = float_to_uint(2.0f, 0, motor->kd_max, 12);
             motor_send_mailbox.torque_des = float_to_uint(0, -motor->t_max, motor->t_max, 12);
 
-            if(motor->posvel.stop_flag == MOTOR_STOP)
-                motor_send_mailbox.torque_des = float_to_uint(0, -motor->t_max, motor->t_max, 12);
-
             motor->motor_can_instace->tx_buff[0] = (uint8_t)(motor_send_mailbox.position_des >> 8);
             motor->motor_can_instace->tx_buff[1] = (uint8_t)(motor_send_mailbox.position_des);
             motor->motor_can_instace->tx_buff[2] = (uint8_t)(motor_send_mailbox.velocity_des >> 4);
@@ -1080,18 +1110,10 @@ dm_control_loop:
             motor->motor_can_instace->tx_buff[7] = (uint8_t)(motor_send_mailbox.torque_des);
         }
 
-        if(motor->posvel.stop_flag == MOTOR_STOP)
-            memset(motor->motor_can_instace->tx_buff, 0, 8);
-        // // ??硬编码测试帧：vel=10, Kd=0.5, 和上位机完全一??
-        // motor->motor_can_instace->tx_buff[0] = 0x7F;
-        // motor->motor_can_instace->tx_buff[1] = 0xFF;
-        // motor->motor_can_instace->tx_buff[2] = 0x86;
-        // motor->motor_can_instace->tx_buff[3] = 0x50;
-        // motor->motor_can_instace->tx_buff[4] = 0x00;
-        // motor->motor_can_instace->tx_buff[5] = 0x19;
-        // motor->motor_can_instace->tx_buff[6] = 0x97;
-        // motor->motor_can_instace->tx_buff[7] = 0xFF;
-        // 诊断抓取 ??Ozone直接??
+        // 组帧期间可能发生任务切换；下一轮优先发送失能帧。
+        if (motor->posvel.stop_flag == MOTOR_STOP)
+            continue;
+
         diag_pid_ref    = pid_ref;
         diag_native_mode = motor->native_mode;
 #ifdef FDCAN

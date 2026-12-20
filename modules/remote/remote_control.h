@@ -21,9 +21,13 @@
 #define LAST 1
 #define TEMP 0
 
-// 需要哪个协议解开对应注释即可(二选一)
-//#define DBUS // DBUS: DJI DR16/DT7, 18 字节帧
-#define SBUS  // SBUS: 天地飞 ET16S 的 W.BUS(兼容 Futaba S.BUS), 25 字节帧
+// 默认使用 DJI DR16/DT7。切换天地飞时定义 SBUS，两个协议互斥。
+// #define SBUS
+#if !defined(SBUS) && !defined(DBUS)
+#define DBUS
+#elif defined(SBUS) && defined(DBUS)
+#error "Select either DBUS or SBUS"
+#endif
 #define RC_DATA_ACQUISITION_ONLY 0 // 1=只采集数据不接入控制输出, 0=正常遥控器控制(恢复遥控到动力)
 
 // 获取按键操作

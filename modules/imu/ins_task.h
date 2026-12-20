@@ -108,6 +108,9 @@ attitude_t *INS_Init(void);
  */
 void INS_Task(void);
 
+// 最近一次已完成姿态解算的 IMU 读取时间（μs）。
+uint64_t INS_GetSampleTimeUs(void);
+
 /**
  * @brief 四元数更新函数,即实现dq/dt=0.5Ωq
  *

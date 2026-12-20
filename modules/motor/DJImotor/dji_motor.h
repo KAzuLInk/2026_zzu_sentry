@@ -63,6 +63,7 @@ typedef struct
     Motor_Working_Type_e stop_flag; // 启停标志
 
     DaemonInstance* daemon;
+    uint64_t sample_us;  // 本板收到该帧 CAN 反馈的单调时间（μs）
     uint32_t feed_cnt;
     float dt;
         uint8_t debug_flag;

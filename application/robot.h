@@ -1,18 +1,12 @@
 #ifndef ROBOT_H
 #define ROBOT_H
 
-/* Robot利用robot_def.h中的宏对不同的机器人进行了大量的兼容,同时兼容了两个开发板(云台板和底盘板)的配置 */
+// 应用层公共入口。板级配置由 robot_def.h 统一声明。
 
-/**
- * @brief 机器人初始化,请在开启rtos之前调用.这也是唯一需要放入main函数的函数
- * 
- */
-void RobotInit();
+/** @brief 初始化应用层，在 RTOS 启动前调用一次。 */
+void RobotInit(void);
 
-/**
- * @brief 机器人任务,放入实时系统以一定频率运行,内部会调用各个应用的任务
- * 
- */
-void RobotTask();
+/** @brief 周期执行当前配置下的应用任务。 */
+void RobotTask(void);
 
 #endif

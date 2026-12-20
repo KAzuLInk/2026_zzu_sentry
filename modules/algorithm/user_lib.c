@@ -1,16 +1,12 @@
 /**
- ******************************************************************************
- * @file	 user_lib.c
+ * @file    user_lib.c
  * @author  Wang Hongxi
  * @author  modified by neozng
  * @version 0.2 beta
  * @date    2021/2/18
- * @brief
- ******************************************************************************
- * @attention
- *
- ******************************************************************************
+ * @brief   通用数值运算、三维向量和矩阵函数的实现。
  */
+
 #include "stdlib.h"
 #include "memory.h"
 #include "user_lib.h"
@@ -27,6 +23,7 @@ void *zmalloc(size_t size)
 {
     void *ptr = malloc(size);
     memset(ptr, 0, size);
+
     return ptr;
 }
 
@@ -42,10 +39,8 @@ float Sqrt(float x)
         return 0;
     }
 
-    // initial guess
-    y = x / 2;
-
-    // refine
+    // 牛顿迭代以 x / 2 为初值，用平方差判断是否收敛。
+    y        = x / 2;
     maxError = x * 0.001f;
 
     do
@@ -68,10 +63,11 @@ float abs_limit(float num, float Limit)
     {
         num = -Limit;
     }
+
     return num;
 }
 
-// 判断符号位
+// 按正负返回符号值，零归入正数。
 float sign(float value)
 {
     if (value >= 0.0f)
@@ -91,10 +87,11 @@ float float_deadband(float Value, float minValue, float maxValue)
     {
         Value = 0.0f;
     }
+
     return Value;
 }
 
-// 限幅函数
+// 浮点数限幅
 float float_constrain(float Value, float minValue, float maxValue)
 {
     if (Value < minValue)
@@ -105,7 +102,7 @@ float float_constrain(float Value, float minValue, float maxValue)
         return Value;
 }
 
-// 限幅函数
+// 有符号 16 位整数限幅
 int16_t int16_constrain(int16_t Value, int16_t minValue, int16_t maxValue)
 {
     if (Value < minValue)
@@ -127,6 +124,7 @@ float loop_float_constrain(float Input, float minValue, float maxValue)
     if (Input > maxValue)
     {
         float len = maxValue - minValue;
+
         while (Input > maxValue)
         {
             Input -= len;
@@ -135,17 +133,17 @@ float loop_float_constrain(float Input, float minValue, float maxValue)
     else if (Input < minValue)
     {
         float len = maxValue - minValue;
+
         while (Input < minValue)
         {
             Input += len;
         }
     }
+
     return Input;
 }
 
-// 弧度格式化为-PI~PI
-
-// 角度格式化为-180~180
+// 将角度折回到 [-180°, 180°]。
 float theta_format(float Ang)
 {
     return loop_float_constrain(Ang, -180.0f, 180.0f);
@@ -153,12 +151,15 @@ float theta_format(float Ang)
 
 int float_rounding(float raw)
 {
-    static int integer;
+    static int   integer;
     static float decimal;
+
     integer = (int)raw;
     decimal = raw - integer;
+
     if (decimal > 0.5f)
         integer++;
+
     return integer;
 }
 
@@ -166,19 +167,21 @@ int float_rounding(float raw)
 float *Norm3d(float *v)
 {
     float len = Sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+
     v[0] /= len;
     v[1] /= len;
     v[2] /= len;
+
     return v;
 }
 
-// 计算模长
+// 三维向量的模长
 float NormOf3d(float *v)
 {
     return Sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
 }
 
-// 三维向量叉乘v1 x v2
+// 三维向量叉积 v1 × v2
 void Cross3d(float *v1, float *v2, float *res)
 {
     res[0] = v1[1] * v2[2] - v1[2] * v2[1];
@@ -192,17 +195,20 @@ float Dot3d(float *v1, float *v2)
     return v1[0] * v2[0] + v1[1] * v2[1] + v1[2] * v2[2];
 }
 
-// 均值滤波,删除buffer中的最后一个元素,填入新的元素并求平均值
+// 将样本向数组头部移动一格，腾出末尾位置存放新样本。
 float AverageFilter(float new_data, float *buf, uint8_t len)
 {
     float sum = 0;
+
     for (uint8_t i = 0; i < len - 1; i++)
     {
         buf[i] = buf[i + 1];
         sum += buf[i];
     }
+
     buf[len - 1] = new_data;
     sum += new_data;
+
     return sum / len;
 }
 
@@ -210,5 +216,5 @@ void MatInit(mat *m, uint8_t row, uint8_t col)
 {
     m->numCols = col;
     m->numRows = row;
-    m->pData = (float *)zmalloc(row * col * sizeof(float));
+    m->pData   = (float *)zmalloc(row * col * sizeof(float));
 }

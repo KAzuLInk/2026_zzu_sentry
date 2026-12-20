@@ -3,9 +3,10 @@
 
 #include "bsp_usart.h"
 #include "seasky_protocol.h"
+#include "vision_sync.h"
 
 #define Nav_RECV_SIZE 22u
-#define VISION_SEND_SIZE 64u // IMU 帧总长 6+56=62B
+#define VISION_SEND_SIZE 256u // CDC 一次提交：对时、心跳、带时间戳的云台快照和原反馈帧
 #define CHASSIS_MOTOR_COUNT 4 // 底盘电机数量
 #define GIMBAL_MOTOR_COUNT 2  // 云台电机数量(yaw, pitch)
 
@@ -51,6 +52,7 @@ typedef struct
 	float vy;
 	float wz;
 	float spin;
+    uint8_t has_control;  // 本地接收状态，不上 USB 帧；心跳不计作控制指令
 } Vision_Recv_s;
 
 typedef struct
@@ -165,6 +167,18 @@ typedef struct
     float chassis_gyro_z; // 底盘 IMU Z 轴角速度(rad/s)
 } Vision_IMU_Send_s;
 
+// 0x17：每组时间来自实际提供该组数值的反馈，0 表示还没取得样本。
+typedef struct
+{
+    VisionClock_s         clock;
+    uint64_t              imu_us;
+    uint64_t              big_yaw_us;
+    uint64_t              small_yaw_us;
+    uint64_t              pitch_us;
+    float                 pose[8];  // 与 0x12 前八个 float 顺序一致
+    Vision_Gimbal_Motors_s motors;  // 与 0x11 一致
+} VisionTimedGimbal_s;
+
 /* ==================== 下行接收结构（上位机 -> 电控） ==================== */
 
 /* 综合控制 fix_control，msg_id=0x05，payload=22B */
@@ -184,6 +198,9 @@ typedef struct
  * @brief 调用此函数初始化视觉的 USB 虚拟串口通信（VCP）
  */
 Vision_Recv_s *VisionInit(void);
+
+// 在启动调度器前注册。只处理 V1 帧之间的 USB 单字节测试应答。
+void VisionSetEchoCallback(void (*callback)(void));
 
 /**
  * @brief 获取视觉接收数据指针（不重复初始化 USB/daemon，供云台等其它模块直接读取）
@@ -221,14 +238,8 @@ void VisionSetSmallYawPitch(float small_yaw, float small_pitch);
 /* 设置底盘板 IMU（0x12 末尾 6 字段：姿态为度，角速度为 rad/s） */
 void VisionSetChassisIMU(float yaw, float pitch, float roll, float gx, float gy, float gz);
 
-/* ====================== 上行反馈发送函数 ====================== */
-void VisionSendChassis(void);  // msg_id=0x10
-void VisionSendGimbal(void);   // msg_id=0x11
-void VisionSendIMU(void);           // msg_id=0x12
-void VisionSendBattery(void);       // msg_id=0x13
-void VisionSendStatus(void);        // msg_id=0x14
-void VisionSendHeartbeatAck(void);  // msg_id=0x1F（空负载，收到 0x0F 心跳后回）
-void Vision_Send_All(void);         // 状态机轮流发送
-
+// 四路采样时间与本周期数据一起从同一快照生成。
+void VisionSetSampleTimes(uint64_t imu, uint64_t big_yaw, uint64_t small_yaw, uint64_t pitch);
+void Vision_Send_All(void);
 
 #endif // !MASTER_PROCESS_H

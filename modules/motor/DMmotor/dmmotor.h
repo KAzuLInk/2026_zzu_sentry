@@ -60,7 +60,7 @@ typedef struct
 typedef struct
 {
     float pid_ref;                  // 目标位置: 原生 POSVEL 模式下直接作为 p_des 发给电机
-    Motor_Working_Type_e stop_flag; // 停机标志
+    volatile Motor_Working_Type_e stop_flag; // 应用任务写入，电机任务读取
 } DM_PosVel_s;
 
 /* ==================== MIT 模式变量 ==================== */
@@ -105,6 +105,7 @@ typedef struct
     DaemonInstance *motor_daemon;
     uint32_t lost_cnt;
     volatile uint32_t rx_count;
+    uint64_t sample_us;  // 本板收到该帧 CAN 反馈的单调时间（μs）
     volatile uint32_t last_rx_tick;
     volatile uint32_t rx_max_gap_ms;
 

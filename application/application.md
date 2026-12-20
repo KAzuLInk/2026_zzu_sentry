@@ -1,14 +1,44 @@
-# application
+# 应用层文件导航
+
+| 查找内容 | 文件 |
+| --- | --- |
+| 公共入口 | [robot.h](robot.h) 声明接口，[robot.c](robot.c) 组织初始化和周期任务 |
+| 周期任务 | [robot_task.h](robot_task.h) 只声明入口，[robot_task.c](robot_task.c) 定义配置、状态机和线程创建顺序 |
+| 开机音效 | [robot_boot.c](robot_boot.c) 保留原有实现，当前未创建该线程 |
+| 共享类型与配置 | [robot_def.h](robot_def.h) 集中定义枚举、结构体和配置项 |
+| 状态输出 | [status_uart.h](status_uart.h) 和 [status_uart.c](status_uart.c) |
+| 子目录说明 | [cmd](cmd/robot_cmd.md) · [chassis](chassis/chassis.md) · [gimbal](gimbal/gimbal.md) · [shoot](shoot/shoot.md) |
+| 编写约定 | [APP 层应用编写指引](APP层应用编写指引.md) |
+
+## 阅读任务代码
+
+先看 `robot.c` 的 `RobotInit()` 和 `RobotTask()`，了解初始化和单轮调用顺序。再看 `robot_task.c` 中的四组配置，`init` 只在启动时执行，`run` 每轮执行一次。
+
+四个周期线程共用 `StartPeriodicTask()`，每个线程都有自己的状态。状态从 `APP_TASK_INIT` 进入 `APP_TASK_RUN`，执行结束后进入 `APP_TASK_WAIT`。等待结束后回到 `APP_TASK_RUN`。配置中的 `delay_ms` 是每轮结束后的等待时间，实际周期还包括执行和调度耗时。
+
+### Ozone 观察项
+
+| 原观察项 | 当前观察项 |
+| --- | --- |
+| `insTaskHandle`、`motorTaskHandle`、`daemonTaskHandle`、`robotTaskHandle` | `g_app_tasks` 中对应线程的 `handle` |
+| 各线程局部的 `*_dt` | `g_app_tasks` 中对应线程的 `elapsed_ms` |
+| `robot_diag_stage` | `g_robot_diag.stage` |
+| `robot_diag_gap_max_ms` | `g_robot_diag.gap_max_ms` |
+| `robot_diag_cmd_max_ms` | `g_robot_diag.cmd_max_ms` |
+| `robot_diag_gimbal_max_ms` | `g_robot_diag.gimbal_max_ms` |
+| `robot_diag_shoot_max_ms` | `g_robot_diag.shoot_max_ms` |
+
+`g_app_tasks` 的四个成员为 `ins`、`motor`、`daemon` 和 `robot`。例如，`g_app_tasks.robot.state` 表示线程所处的调度阶段，`g_robot_diag.stage` 表示当前一轮正在执行的子任务。以上字段用于观察。最大值由程序从启动开始累计，单位为毫秒。
+
+## 原框架说明
+
+以下内容保留了原框架的设计思路。文中关于应用之间互不包含的约定与当前源码有差异，阅读时请结合实际文件引用关系。
 
 <p align='right'>neozng1@hnu.edu.cn</p>
 
-这是application层的说明。
+### 使用说明
 
-> todo: 是否有必要将所有电机等模块的初始化参数放到一个头文件？
-
-## 使用说明
-
-在main函数中包含`robot.h`头文件，这是对整车的抽象。将`INStask`，`motortask`，`ledtask`，`monitortask`这四个task加入`freertos.c`中，创建对应的任务，设置合适的任务运行间隔；然后将`robottask`放入freertos.c中，同样以一定的频率运行。 在初始化实时系统之前，在`main()`中调用`RobotInit()`进行整车的初始化。
+在main函数中包含`robot.h`头文件，这是对整车的抽象。当前工程由 `RobotInit()` 调用 `OSTaskInit()` 集中创建应用层线程。在初始化实时系统之前，在`main()`中调用`RobotInit()`进行整车的初始化。
 
 **关于运行的任务**，INStask的运行频率必须为1kHz，motortask推荐的运行频率为200Hz\~1000Hz（详情见module/motor/motor_task.c），在MotorTask内部，对于高实时性要求的电机可以提升到1kHz，不过要注意CAN总线的负载。monitortask的运行频率为100Hz；robottask的运行频率推荐为150Hz以上，应当高于视觉发送的频率，若后续使用插帧，同样应该保证不低过motortask太多。
 
@@ -18,7 +48,7 @@
 
 
 
-## 封装总览
+### 封装总览
 
 Robot.c是整个机器人的抽象，其下有4个应用：robot_cmd，gimbal，chassis，shoot。此框架当前是针对步兵/英雄/哨兵设计的，其他机器人只需要根据各自的特殊机构进行修改即可。robot_cmd是整个机器人的核心应用，其负责接受遥控器/上位机发来的指令，并将指令转化为实际的运动控制目标，发送给其他三个应用。后者会根据robot_cmd发来的命令，设定电机和其他执行单元的参考值等。
 
@@ -28,7 +58,7 @@ application在初始化module的时候，初始化参数会包含部分bsp的内
 
 
 
-## 整车程序流程
+### 整车程序流程
 
 ```mermaid
 graph TD
@@ -47,6 +77,6 @@ gimbal/chassis/shoot则根据订阅的robot_cmd发布的消息，将具体的控
 
 每个应用的具体流程和实现，参见它们各自的说明文档。
 
-## 开发要点
+### 开发要点
 
 各个应用之间务必通过`message_center`以发布-订阅的方式进行消息交换，不要出现包含关系，这可以大大减小耦合度并提高合作开发的效率。

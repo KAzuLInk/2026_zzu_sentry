@@ -112,6 +112,7 @@ bsp/usart/bsp_usart.c \
 bsp/log/bsp_log.c \
 bsp/bsp_tools.c \
 bsp/usb/bsp_usb.c \
+modules/algorithm/sample_clock.c \
 modules/algorithm/controller.c \
 modules/algorithm/kalman_filter.c \
 modules/algorithm/QuaternionEKF.c \
@@ -151,7 +152,12 @@ application/chassis/chassis.c \
 application/shoot/shoot.c \
 application/cmd/robot_cmd.c \
 application/robot.c \
+application/robot_task.c \
+application/rtt_log.c \
+application/robot_boot.c \
 application/chassis/chassis_power_control.c \
+application/vision_sync.c \
+application/usb_latency.c \
 application/status_uart.c \
 Core/Src/i2c.c
 
@@ -299,6 +305,8 @@ LDSCRIPT = STM32H723VGTx_FLASH.ld
 LIBS = -lc -lm -lnosys -larm_cortexM7lfdp_math
 LIBDIR = -LDrivers/CMSIS/DSP/Lib/GCC
 LDFLAGS = $(MCU) -specs=nano.specs -T$(LDSCRIPT) $(LIBDIR) $(LIBS) -Wl,-Map=$(BUILD_DIR)/$(TARGET).map,--cref -Wl,--gc-sections,--print-memory-usage
+# 将已有诊断输出交给应用层开关，USB 测试仍按整行直接写入 RTT。
+LDFLAGS += -Wl,--wrap=SEGGER_RTT_printf,--wrap=SEGGER_RTT_WriteString
 
 # default action: build all
 all: $(BUILD_DIR)/$(TARGET).elf $(BUILD_DIR)/$(TARGET).hex $(BUILD_DIR)/$(TARGET).bin

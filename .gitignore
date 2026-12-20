@@ -1,4 +1,5 @@
 /build
+/jlink_rtt.log
 
 # 本地个人配置（不上传云端）
 /.claude/

@@ -61,8 +61,19 @@ Vision_Recv_s *VisionGetRecv(void)
 #ifdef VISION_USE_VCP
 
 #include "bsp_usb.h"
+#include "sample_clock.h"
+#include "usbd_cdc_if.h"
+
+extern USBD_HandleTypeDef hUsbDeviceHS;
 
 #define VISION_RX_BUF_SIZE 1024u /* 跨包累计缓冲，需 ≥ USB 单包(512B) + 最大帧(6+128B) */
+
+static void (*echo_callback)(void);
+
+void VisionSetEchoCallback(void (*callback)(void))
+{
+    echo_callback = callback;
+}
 
 static uint8_t *vis_recv_buff;          /* 指向 USB CDC 每包接收缓冲（每包被覆盖） */
 static uint8_t vis_rx_buf[VISION_RX_BUF_SIZE]; /* 跨 USB 包累计的接收缓冲 */
@@ -85,6 +96,7 @@ static void VisionOfflineCallback(void *id)
     recv_data.shoot = 0;
     recv_data.spin  = 0.0f;
     recv_data.target_state = NO_TARGET;
+    recv_data.has_control  = 0;
     LOGWARNING("[vision] vision offline via VCP, check USB connection.");
 }
 
@@ -95,6 +107,7 @@ static void VisionOfflineCallback(void *id)
  */
 static void DecodeVision(uint16_t recv_len)
 {
+    uint64_t rx_us = SampleClockUs();  // 完整帧最后一包到达的时刻
     static uint8_t payload[SEASKY_MAX_PAYLOAD_LEN];
     uint16_t len = 0;
     int16_t msg_id;
@@ -118,8 +131,30 @@ static void DecodeVision(uint16_t recv_len)
     }
 
     /* 循环解出所有完整帧，半帧留在缓冲里等下次补数 */
-    while ((msg_id = seasky_pop_frame(vis_rx_buf, &vis_rx_len, payload, &len)) > 0)
+    while (vis_rx_len > 0)
     {
+        // 只在 V1 帧边界接收裸字节应答，不能把帧内的 0x01（例如底盘 ID）当成回包。
+        if (vis_rx_buf[0] == USB_TEST_ACK && echo_callback != NULL)
+        {
+            echo_callback();
+            vis_rx_len--;
+            memmove(vis_rx_buf, vis_rx_buf + 1, vis_rx_len);
+            continue;
+        }
+
+        msg_id = seasky_pop_frame(vis_rx_buf, &vis_rx_len, payload, &len);
+        if (msg_id <= 0)
+        {
+            break;  // 半帧留到下一次 USB 接收继续解析
+        }
+
+        if (msg_id == MSG_ID_SYNC_REPLY)
+        {
+            // 对时不喂视觉控制的看门狗，避免只有对时回包时沿用旧控制指令。
+            VisionSyncReceive(payload, len, rx_us);
+            continue;
+        }
+
         Vision_Fix_Ctrl_s fix;
 
         // 综合控制 0x05：flags + yaw + pitch + fire + vx + vy + vz（22B）
@@ -134,6 +169,7 @@ static void DecodeVision(uint16_t recv_len)
             recv_data.wz    = fix.vz * 57.295779513f; // 协议 vz(rad/s) -> 底盘转速 wz(°/s)
             recv_data.spin  = (fix.flags & 0x02) ? 1.0f : 0.0f; // bit1 = 小陀螺开关
             recv_data.target_state = (fix.flags & 0x01) ? READY_TO_FIRE : NO_TARGET;
+            recv_data.has_control = 1;
             DaemonReload(vision_daemon_instance);
         }
         // 底盘控制 0x01：flags + vx + vy + vw（13B），vw 同为 rad/s
@@ -144,12 +180,14 @@ static void DecodeVision(uint16_t recv_len)
             memcpy(&recv_data.wz, &payload[9], 4);
             recv_data.wz  *= 57.295779513f; // rad/s -> °/s
             recv_data.spin = (payload[0] & 0x02) ? 1.0f : 0.0f; // bit1 = 小陀螺开关
+            recv_data.has_control = 1;
             DaemonReload(vision_daemon_instance);
         }
         // 发射控制 0x03：fire_mode + fire_speed + bullet_type（6B）
         else if (msg_id == MSG_ID_SHOOT_CTRL && len >= 6)
         {
             recv_data.shoot = (payload[0] >= 1) ? 1 : 0; // fire_mode: 0=停,1=单发,2=连发 → 非 0 即开火
+            recv_data.has_control = 1;
             DaemonReload(vision_daemon_instance);
         }
         // 云台控制 0x02：flags + yaw + pitch（9B）
@@ -158,6 +196,7 @@ static void DecodeVision(uint16_t recv_len)
             recv_data.target_state = (payload[0] & 0x01) ? READY_TO_FIRE : NO_TARGET;
             memcpy(&recv_data.yaw,   &payload[1], 4);
             memcpy(&recv_data.pitch, &payload[5], 4);
+            recv_data.has_control = 1;
             DaemonReload(vision_daemon_instance);
         }
         // 心跳包 0x0F：空负载，刷新在线状态并置位回包标志（回包在任务上下文发送）
@@ -255,108 +294,81 @@ void VisionSetChassisIMU(float yaw, float pitch, float roll, float gx, float gy,
 
 /* ====================== 上行反馈发送函数 ====================== */
 
-/**
- * @brief 发送底盘电机反馈 msg_id=0x10，payload=32B
- */
-void VisionSendChassis(void)
+static VisionTimedGimbal_s timed;
+
+void VisionSetSampleTimes(uint64_t imu, uint64_t big_yaw, uint64_t small_yaw, uint64_t pitch)
 {
-    static uint8_t send_buf[VISION_SEND_SIZE];
-    uint16_t tx_len = seasky_send(MSG_ID_CHASSIS_FB, (uint8_t *)&send_chassis_motors,
-                                  sizeof(send_chassis_motors), send_buf);
-    USBTransmit(send_buf, tx_len);
-}
-/**
- * @brief 发送云台电机反馈 msg_id=0x11，payload=16B
- */
-void VisionSendGimbal(void)
-{
-    static uint8_t send_buf[VISION_SEND_SIZE];
-    uint16_t tx_len = seasky_send(MSG_ID_GIMBAL_FB, (uint8_t *)&send_gimbal_motors,
-                                  sizeof(send_gimbal_motors), send_buf);
-    USBTransmit(send_buf, tx_len);
+    timed.imu_us       = imu;
+    timed.big_yaw_us   = big_yaw;
+    timed.small_yaw_us = small_yaw;
+    timed.pitch_us     = pitch;
 }
 
-/**
- * @brief 发送 IMU 数据 msg_id=0x12，payload=56B
- */
-void VisionSendIMU(void)
+// 每轮保留原来的一个反馈相位。心跳、对时和 0x17 拼入同一次 CDC 提交，避免互相抢占。
+static uint16_t AppendFeedback(uint8_t *dst, uint8_t phase)
 {
-    static uint8_t send_buf[VISION_SEND_SIZE];
-    uint16_t tx_len = seasky_send(MSG_ID_IMU, (uint8_t *)&send_imu,
-                                  sizeof(send_imu), send_buf);
-    USBTransmit(send_buf, tx_len);
-}
-
-/**
- * @brief 发送电池信息 msg_id=0x13，payload=5B
- */
-void VisionSendBattery(void)
-{
-    static uint8_t send_buf[VISION_SEND_SIZE];
-    uint16_t tx_len = seasky_send(MSG_ID_BATTERY, (uint8_t *)&send_battery,
-                                  sizeof(send_battery), send_buf);
-    USBTransmit(send_buf, tx_len);
-}
-
-/**
- * @brief 发送机器人状态 msg_id=0x14，payload=4B
- */
-void VisionSendStatus(void)
-{
-    static uint8_t send_buf[VISION_SEND_SIZE];
-    uint16_t tx_len = seasky_send(MSG_ID_ROBOT_STATUS, (uint8_t *)&send_status,
-                                  sizeof(send_status), send_buf);
-    USBTransmit(send_buf, tx_len);
-}
-
-/**
- * @brief 发送心跳响应 msg_id=0x1F，payload=0B（空负载）
- */
-void VisionSendHeartbeatAck(void)
-{
-    static uint8_t send_buf[VISION_SEND_SIZE];
-    uint16_t tx_len = seasky_send(MSG_ID_HEARTBEAT_ACK, NULL, 0, send_buf);
-    USBTransmit(send_buf, tx_len);
-}
-
-/**
- * @brief 综合发送状态机：轮流发送 IMU / 电池 / 状态 / 底盘 / 云台数据，避免 DMA 连续发送堵塞。
- *        调用频率 100Hz（RobotCMDTask 周期 10ms），10 个相位 = 100ms 一轮：
- *        电池 @ 10Hz，状态 @ 10Hz，底盘 @ 10Hz，云台 @ 10Hz，IMU @ 60Hz。
- *        收到 0x0F 心跳后在本函数顶部立即回 0x1F（不占相位）。
- */
-void Vision_Send_All(void)
-{
-    static uint8_t phase = 0;
-
-    /* 收到上位机心跳 0x0F → 立即回 0x1F，证明电控在线（不走相位机，保证及时） */
-    if (heartbeat_ack_pending)
-    {
-        heartbeat_ack_pending = 0;
-        VisionSendHeartbeatAck();
-    }
-
-    phase++;
-    if (phase >= 10) phase = 0;
-
     switch (phase)
     {
     case 0:
-        VisionSendBattery(); // 电池信息 @ 10Hz
-        break;
+        return seasky_send(MSG_ID_BATTERY, (uint8_t *)&send_battery, sizeof(send_battery), dst);
     case 1:
-        VisionSendStatus();  // 机器人状态 @ 10Hz
-        break;
+        return seasky_send(MSG_ID_ROBOT_STATUS, (uint8_t *)&send_status, sizeof(send_status), dst);
     case 2:
-        VisionSendChassis(); // 底盘电机反馈 @ 10Hz
-        break;
+        return seasky_send(MSG_ID_CHASSIS_FB, (uint8_t *)&send_chassis_motors, sizeof(send_chassis_motors), dst);
     case 3:
-        VisionSendGimbal();  // 云台电机反馈 @ 10Hz
-        break;
+        return seasky_send(MSG_ID_GIMBAL_FB, (uint8_t *)&send_gimbal_motors, sizeof(send_gimbal_motors), dst);
     default:
-        VisionSendIMU();     // IMU @ 60Hz
-        break;
+        return seasky_send(MSG_ID_IMU, (uint8_t *)&send_imu, sizeof(send_imu), dst);
     }
+}
+
+_Static_assert(sizeof(VisionTimedGimbal_s) == 96, "0x17 payload size");
+enum { SYNC_PREFIX_SIZE = 11 + 22 };  // 0x15 和 0x16（含帧头与 CRC）
+_Static_assert(VISION_SEND_SIZE >= SYNC_PREFIX_SIZE + 6 + 102 + 62, "USB batch too large");
+
+void Vision_Send_All(void)
+{
+    // 端点异步持有上一份缓冲区。两个缓冲轮流使用，忙时不覆盖在途数据。
+    static uint8_t frames[2][VISION_SEND_SIZE];
+    static uint8_t index, phase;
+    uint8_t *buf = frames[index] + SYNC_PREFIX_SIZE;
+    uint16_t len = 0;
+    uint8_t ack = heartbeat_ack_pending;
+
+    VisionSyncStatus(&timed.clock);
+    if (timed.clock.state != 0)
+    {
+        memcpy(timed.pose, &send_imu, sizeof(timed.pose));
+        timed.motors = send_gimbal_motors;
+        len = seasky_send(MSG_ID_TIMED_GIMBAL, (uint8_t *)&timed, sizeof(timed), buf);
+    }
+    if (ack)
+        len += seasky_send(MSG_ID_HEARTBEAT_ACK, NULL, 0, buf + len);
+    uint8_t next = (phase + 1u) % 10u;
+    len += AppendFeedback(buf + len, next);
+
+    // 最后组装对时帧，放到预留的包头：上位机先收到启动帧和探测帧，再解析遥测。
+    uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    USBD_CDC_HandleTypeDef *cdc = hUsbDeviceHS.pClassData;
+    if (hUsbDeviceHS.dev_state == USBD_STATE_CONFIGURED && cdc && !cdc->TxState)
+    {
+        uint8_t prefix[SYNC_PREFIX_SIZE];
+        uint16_t sync_len = VisionSyncAppend(prefix);
+        buf -= sync_len;
+        if (sync_len)
+            memcpy(buf, prefix, sync_len);
+        if (CDC_Transmit_HS(buf, len + sync_len) == USBD_OK)
+        {
+            if (sync_len)
+                VisionSyncSent();
+            if (ack)
+                heartbeat_ack_pending = 0;
+            index ^= 1u;
+            phase = next;
+        }
+    }
+    __set_PRIMASK(mask);
 }
 
 #endif // VISION_USE_VCP
