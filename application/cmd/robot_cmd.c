@@ -2,7 +2,7 @@
 #include "robot_cmd.h"
 #include "remote_control.h"
 
-// 底盘、云台和发射应用都通过这个指针读取遥控器数据。
+// 发射任务只读取 shoot_cmd，遥控器和视觉输入在这里统一解码。
 RC_ctrl_t *rc_data;
 
 #if defined(ONE_BOARD) || defined(GIMBAL_BOARD)
@@ -33,7 +33,6 @@ static struct
     Publisher_t   *gimbal_pub;
     Subscriber_t  *gimbal_sub;
     Publisher_t   *shoot_pub;
-    Subscriber_t  *shoot_sub;
     Subscriber_t  *referee_sub;
 #ifdef ONE_BOARD
     Publisher_t   *chassis_pub;
@@ -57,7 +56,6 @@ static struct
     Shoot_Ctrl_Cmd_s      shoot;
     Chassis_Upload_Data_s chassis_feed;
     Gimbal_Upload_Data_s  gimbal_feed;
-    Shoot_Upload_Data_s   shoot_feed;
     Referee_Upload_Data_s referee;
     float                 delayed_yaw;     // 延迟 10 个采样周期的累计偏航角（°）
     uint16_t              last_allowance;  // 上一轮的 17 mm 弹丸余量
@@ -116,7 +114,6 @@ static void RegisterCommandTopics(void)
     cmd_link.gimbal_pub  = PubRegister("gimbal_cmd", sizeof(Gimbal_Ctrl_Cmd_s));
     cmd_link.gimbal_sub  = SubRegister("gimbal_feed", sizeof(Gimbal_Upload_Data_s));
     cmd_link.shoot_pub   = PubRegister("shoot_cmd", sizeof(Shoot_Ctrl_Cmd_s));
-    cmd_link.shoot_sub   = SubRegister("shoot_feed", sizeof(Shoot_Upload_Data_s));
     cmd_link.referee_sub = SubRegister("UI_feed", sizeof(Referee_Upload_Data_s));
 }
 
@@ -227,10 +224,6 @@ static void ReadFeedback(void)
     ReportChassisLink();
 #endif
 
-    // UART9 内部限频，保留在本轮应用消息读取之前。
-
-
-    SubGetMessage(cmd_link.shoot_sub, &g_cmd.shoot_feed);
     SubGetMessage(cmd_link.gimbal_sub, &g_cmd.gimbal_feed);
     SubGetMessage(cmd_link.referee_sub, &g_cmd.referee);
 

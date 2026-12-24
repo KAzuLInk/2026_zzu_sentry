@@ -40,11 +40,6 @@
 #define SMALL_YAW_ECD_MIN    850   // 左侧软件限位
 #define SMALL_YAW_ECD_MAX    3250  // 右侧软件限位
 
-// 拨盘参数
-#define ONE_BULLET_DELTA_ANGLE 36     // 拨盘单次转角（°）
-#define REDUCTION_RATIO_LOADER 49.0f  // 拨盘电机减速比
-#define NUM_PER_CIRCLE         10     // 拨盘每圈的装载量
-
 // 底盘几何尺寸。偏移量以底盘几何中心为原点，单位均为 mm。
 #define WHEEL_BASE             350  // 纵向轴距
 #define TRACK_WIDTH            300  // 横向轮距
@@ -240,19 +235,6 @@ typedef struct
     attitude_t gimbal_imu_data;               // 云台 IMU 数据
     float      yaw_motor_single_round_angle;  // 偏航电机单圈角度
 } Gimbal_Upload_Data_s;
-
-// 发射反馈
-typedef struct
-{
-    shoot_mode_e    shoot_mode;     // 发射开关
-    uint8_t         fair_flag;      // 发射标志
-    loader_mode_e   load_mode;      // 拨盘模式
-    lid_mode_e      lid_mode;       // 弹舱盖状态
-    friction_mode_e friction_mode;  // 摩擦轮开关
-    Bullet_Speed_e  bullet_speed;   // 弹速档位
-    uint8_t         rest_heat;      // 剩余热量
-    float           shoot_rate;     // 连发频率（发/秒）
-} Shoot_Upload_Data_s;
 
 #pragma pack()  // 恢复默认字节对齐。
 

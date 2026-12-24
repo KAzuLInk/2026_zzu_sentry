@@ -150,6 +150,7 @@ modules/power_meter/power_meter.c\
 application/gimbal/gimbal.c \
 application/chassis/chassis.c \
 application/shoot/shoot.c \
+application/shoot/shoot_motor.c \
 application/cmd/robot_cmd.c \
 application/robot.c \
 application/robot_task.c \
