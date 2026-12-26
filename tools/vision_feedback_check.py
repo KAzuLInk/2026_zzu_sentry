@@ -1,4 +1,4 @@
-"""只读统计 STM32 USB 回传的 0x11 / 0x12 帧率、间隔和最新角度。"""
+"""只读检查 STM32 USB 常规反馈 0x10～0x14 的长度、帧率和反馈值。"""
 
 import argparse
 import math
@@ -6,7 +6,13 @@ import struct
 import time
 
 
-FRAME_FORMATS = {0x11: "<hihhih", 0x12: "<14f"}
+FRAME_FORMATS = {
+    0x10: "<" + "hih" * 4,
+    0x11: "<hihhih",
+    0x12: "<14f",
+    0x13: "<HHB",
+    0x14: "<BHB",
+}
 EXPECTED_LENGTHS = {key: struct.calcsize(fmt) for key, fmt in FRAME_FORMATS.items()}
 
 
@@ -89,7 +95,13 @@ def run(usb, seconds):
     if 0x12 in latest:
         yaw, small_yaw, small_pitch = (latest[0x12][i] for i in (0, 6, 7))
         print(f"0x12 最后一帧：IMU yaw={yaw:.3f}°，small_yaw={small_yaw:.3f}°，small_pitch={small_pitch:.3f}°")
-    return 0 if all(samples.values()) else 1
+    if 0x13 in latest:
+        voltage, current, capacity = latest[0x13]
+        print(f"0x13 最后一帧：电压={voltage} mV，电流={current} mA，电量={capacity}%（电压和电量为占位）")
+    if 0x14 in latest:
+        progress, hp, error = latest[0x14]
+        print(f"0x14 最后一帧：比赛阶段={progress}，血量={hp}，错误码={error}（未接裁判时阶段和血量为 0）")
+    return 0 if all(samples.values()) and not any(unexpected.values()) else 1
 
 
 def main():

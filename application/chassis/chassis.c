@@ -1,4 +1,5 @@
 #include "chassis.h"
+#include "sample_clock.h"
 #include "robot_def.h"
 #include "dji_motor.h"
 #include "super_cap.h"
@@ -39,7 +40,9 @@ static Chassis_Ctrl_Cmd_s chassis_cmd_recv; // 底盘接收到的控制命令
 static Chassis_Power_Data_s chassis_power_recv;
 static Chassis_Upload_Data_s chassis_feedback_data; // 底盘回传的反馈数据
 
+#ifdef ONE_BOARD
 static Referee_Upload_Data_s In_Chsaais_Referee_To_Vision; // 给视觉的信息
+#endif
 
 static referee_info_t *referee_data;       // 用于获取裁判系统的数据
 static Referee_Interactive_info_t ui_data; // UI数据，将底盘中的数据传入此结构体的对应变量中，UI会自动检测是否变化，对应显示UI
@@ -194,7 +197,7 @@ void ChassisInit()
         .rx_id = CAN_ID_GIMBAL_GYRO_Z,
     };
     chassis_gyro_can = CANRegister(&gyro_can_conf);
-    CANSetDLC(chassis_gyro_can, sizeof(float));
+    CANSetDLC(chassis_gyro_can, 5);
 #endif                                          // CHASSIS_BOARD
 
     Buzzer_config_s buzzer = {
@@ -518,18 +521,23 @@ void ChassisTask()
     temp.f[0] = cap->cap_msg.cvol;
     ui_data.Chassis_Power_Data.chassis_power_mx = (temp.u[1] - 16256) / 24;
 
-    // referee_data->GameRobotState.robot_id
-    // referee_data->GameRobotState.robot_level
-    // referee_data->GameRobotState.shooter_barrel_heat_limit
-    // referee_data->PowerHeatData.shooter_17mm_1_barrel_heat
-
-    chassis_feedback_data.rest_heat = (referee_data->GameRobotState.shooter_barrel_heat_limit - referee_data->PowerHeatData.shooter_17mm_1_barrel_heat) / referee_data->GameRobotState.shooter_barrel_heat_limit;
+#ifdef ONE_BOARD
+    float heat_limit = referee_data->GameRobotState.shooter_barrel_heat_limit;
+    chassis_feedback_data.rest_heat = heat_limit > 0.0f
+        ? (heat_limit - referee_data->PowerHeatData.shooter_17mm_1_barrel_heat) / heat_limit : 0.0f;
+#else
+    // 仅供云台板 USB 状态上报，未收到裁判数据时两个值均为零。
+    uint8_t referee_online = RefereeIsOnline();
+    chassis_feedback_data.status_version = CHASSIS_STATUS_V1;
+    chassis_feedback_data.game_progress  = referee_online ? referee_data->GameState.game_progress : 0;
+    chassis_feedback_data.current_hp     = referee_online ? referee_data->GameRobotState.current_HP : 0;
+#endif
 
     chassis_feedback_data.chassis_level = referee_data->GameRobotState.robot_level;
     chassis_feedback_data.chassis_power_limit = referee_data->GameRobotState.chassis_power_limit;
 
     chassis_feedback_data.chassis_power = cap->cap_msg.power;
-    chassis_feedback_data.chassis_cap_current = cap->cap_msg.current;
+    chassis_feedback_data.chassis_cap_current = cap->cap_msg.current_ma;
 
     chassis_feedback_data.motor_speed[0] = motor_lf->measure.speed_aps / 6;
     chassis_feedback_data.motor_speed[1] = motor_rf->measure.speed_aps / 6;
@@ -564,17 +572,31 @@ void ChassisTask()
 
         // ChassisTask当前100Hz；单独发送gyro_z只占一帧，不提高完整反馈包频率。
         memcpy(chassis_gyro_can->tx_buff, &gz, sizeof(gz));
+        // Byte 4: tag + feedback bits in ESC ID order (1..4).
+        DJIMotorInstance *wheels[] = {motor_rb, motor_lb, motor_lf, motor_rf};
+        uint64_t samples[4];
+        uint32_t irq = __get_PRIMASK();
+        __disable_irq();
+        for (unsigned i = 0; i < 4; ++i)
+            samples[i] = wheels[i] ? wheels[i]->sample_us : 0;
+        __set_PRIMASK(irq);
+        uint64_t now = SampleClockUs();
+        uint8_t flags = 0xA0;
+        for (unsigned i = 0; i < 4; ++i)
+            if (samples[i] && now - samples[i] < 1000000ULL)
+                flags |= 1u << i;
+        chassis_gyro_can->tx_buff[4] = flags;
         CANTransmit(chassis_gyro_can, 1.0f);
     }
 #endif
 
     // 推送反馈消息
+#ifdef ONE_BOARD
     In_Chsaais_Referee_To_Vision.life = referee_data->GameRobotState.current_HP;
     In_Chsaais_Referee_To_Vision.color = referee_data->referee_id.Robot_Color;
     In_Chsaais_Referee_To_Vision.allowance_17mm = referee_data->ProjectileAllowance.projectile_allowance_17mm;
     In_Chsaais_Referee_To_Vision.game_progress = referee_data->GameState.game_progress;
 
-#ifdef ONE_BOARD
     PubPushMessage(chassis_pub, (void *)&chassis_feedback_data);
     PubPushMessage(UI_Referee_pub, (void *)&In_Chsaais_Referee_To_Vision);
 #endif

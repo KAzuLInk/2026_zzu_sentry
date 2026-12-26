@@ -18,10 +18,12 @@
 
 /* ==================== 板型与通信接口 ==================== */
 
-// 板型三选一。修改后需要重新编译。
+// 板型三选一。默认云台板，也可在独立构建目录用 -DCHASSIS_BOARD 编译底盘板。
 // #define ONE_BOARD      // 单板
 // #define CHASSIS_BOARD  // 底盘板
+#if !defined(CHASSIS_BOARD) && !defined(ONE_BOARD) && !defined(GIMBAL_BOARD)
 #define GIMBAL_BOARD      // 云台板
+#endif
 
 #define VISION_USE_VCP      // USB 虚拟串口
 // #define VISION_USE_UART  // 硬件串口
@@ -190,6 +192,10 @@ typedef struct
 
 /* ==================== 应用反馈 ==================== */
 
+// 双板 0x311：原 rest_heat 的 4 字节改传 USB 0x14 所需的裁判数据。
+// 标记在原浮点数最高字节，用于区分旧固件的热量比例和整数安培电流。
+enum { CHASSIS_STATUS_V1 = 0xA5 };
+
 // 底盘反馈。双板配置在结构体开头附带 IMU 数据，单板配置不含这些字段。
 typedef struct
 {
@@ -203,8 +209,14 @@ typedef struct
     float chassis_gyro_z;  // Z 轴角速度
 #endif
 
-    float real_wz;    // 底盘旋转速度反馈
-    float rest_heat;  // 剩余热量比例
+    float real_wz;  // 底盘旋转速度反馈
+#ifdef ONE_BOARD
+    float rest_heat;  // 单板仍走 UI_feed，保留原字段
+#else
+    uint16_t current_hp;
+    uint8_t  game_progress;
+    uint8_t  status_version;
+#endif
 
     // 各数组使用相同的车轮顺序。
     float   motor_speed[HUBS_NUMBER];     // 电机转速（转/分）
@@ -214,11 +226,15 @@ typedef struct
     uint8_t  chassis_level;        // 机器人等级
     uint16_t chassis_power_limit;  // 底盘功率上限（W）
     uint16_t chassis_power;        // 底盘功率
-    uint16_t chassis_cap_current;  // 电容电流
+    uint16_t chassis_cap_current;  // 电容电流（mA）
 
     Bullet_Speed_e bullet_speed;  // 弹速限制
     Enemy_Color_e  enemy_color;   // 对方颜色，取值见 master_process.h 中的 Enemy_Color_e
 } Chassis_Upload_Data_s;
+
+#ifndef ONE_BOARD
+_Static_assert(sizeof(Chassis_Upload_Data_s) == 89, "0x311 payload size");
+#endif
 
 // 裁判系统反馈
 typedef struct

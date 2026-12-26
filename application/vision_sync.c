@@ -66,6 +66,9 @@ typedef struct
 } SyncReply_s;
 #pragma pack(pop)
 
+_Static_assert(sizeof(SyncProbe_s) == 16, "0x16 payload size");
+_Static_assert(sizeof(SyncReply_s) == 32, "0x06 payload size");
+
 typedef struct
 {
     int64_t  offset;

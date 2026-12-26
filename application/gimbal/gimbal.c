@@ -75,6 +75,7 @@ typedef enum
     GIMBAL_CTL_VISION,       // 视觉跟踪
     GIMBAL_CTL_HOLD,         // 对时及等待新指令：三轴保持进档位置
     GIMBAL_CTL_CALIBRATE,    // DBUS 视觉标定：大 Yaw 保持，小 Yaw 手动
+    GIMBAL_CTL_PITCH_RATE,   // DBUS 左中档：Yaw 手动跟随，Pitch 按角速度积分
 } gimbal_ctl_mode_e;
 
 static gimbal_ctl_mode_e gimbal_ctl_prev_mode = GIMBAL_CTL_DISABLE;  // 上一周期的模式
@@ -685,10 +686,13 @@ static gimbal_ctl_mode_e GimbalDecodeMode(void)
     {
     case SENTRY_MANUAL:
         return GIMBAL_CTL_FOLLOW;
+    case SENTRY_GIMBAL_TEST:
+        return GIMBAL_CTL_PITCH_RATE;
     case SENTRY_VISION_DEBUG:
         return GIMBAL_CTL_CALIBRATE;
     case SENTRY_VISION:
-        return GIMBAL_CTL_VISION;
+        // 未锁敌及越界帧只保持当前三轴位置，不把静止帧当成回水平指令。
+        return VisionGetRecv()->target_state == READY_TO_FIRE ? GIMBAL_CTL_VISION : GIMBAL_CTL_HOLD;
     default:
         return GIMBAL_CTL_DISABLE;
     }
@@ -880,6 +884,53 @@ static void GimbalHandleFixedYaw(uint8_t allow_stick)
 
 /* ==================== Pitch 目标与力矩测试 ==================== */
 
+#ifdef DBUS
+// Ozone：左中档专用。只改变位置目标的生成方式，电机仍使用原有 MIT 参数。
+static volatile struct
+{
+    float    speed_rad_s;  // 满杆角速度（rad/s）
+    uint16_t deadband;     // 右纵杆回中死区（遥控器原始值）
+} g_pitch_test = {.speed_rad_s = 0.30f, .deadband = 20};
+
+static float PitchTestTarget(float stick, float lo, float hi)
+{
+    // 切档、启动和重连时，PitchRampReset 已用实测位置初始化参考值。
+    // 只对上一拍实际下发的目标积分，回中保持，顶住限位也不会继续累积。
+    float ref = g_pitch_ramp.ref_rad;
+    if (!g_pitch_ramp.active)
+    {
+        uint64_t now = SampleClockUs();
+        uint64_t dt  = now - pitch_last_us;
+        pitch_last_us = now;
+
+        float speed = g_pitch_test.speed_rad_s;
+        float dead  = g_pitch_test.deadband;
+        if (dt <= 20000u && isfinite(speed) && speed > 0.0f && speed <= 1.0f &&
+            dead < 660.0f && fabsf(stick) > dead)
+        {
+            float ratio = (fminf(fabsf(stick), 660.0f) - dead) / (660.0f - dead);
+            ref += copysignf(ratio * speed * (float)dt * 1e-6f, stick);
+        }
+    }
+    return fminf(hi, fmaxf(lo, ref));
+}
+#endif
+
+static float ManualPitchTarget(void)
+{
+    const float hi = 0.022f, lo = -0.78f;
+    float stick = rc_data[TEMP].rc.rocker_r1;
+#ifdef DBUS
+    if (gimbal_ctl_prev_mode == GIMBAL_CTL_PITCH_RATE)
+        return PitchTestTarget(stick, lo, hi);
+
+    float ratio = (660.0f + stick) / 1320.0f;  // -660 对应下限，+660 对应上限
+#else
+    float ratio = (660.0f - stick) / 1320.0f;  // 天地飞沿用原方向
+#endif
+    return lo + fminf(1.0f, fmaxf(0.0f, ratio)) * (hi - lo);
+}
+
 // 目标优先级：辨识、退出辨识后的保持、视觉、手动。
 static void GimbalHandlePitch(uint8_t vision_mode, uint8_t vision_locked)
 {
@@ -1015,7 +1066,7 @@ static void GimbalHandlePitch(uint8_t vision_mode, uint8_t vision_locked)
         {
             // 视觉角度以度为单位，超出有效范围时保持当前实测位置。
             float vp = vision_data->pitch;
-            if (vp > -90.0f && vp < 90.0f)
+            if (VisionAnglesValid(vision_data->yaw, vp))
             {
                 float pitch_ref = pitch_vision_horizon + vp * DEGREE_2_RAD * pitch_vision_dir;
                 if (pitch_ref > pitch_vision_max)
@@ -1041,20 +1092,7 @@ static void GimbalHandlePitch(uint8_t vision_mode, uint8_t vision_locked)
     }
     else
     {
-        // 只改变手动目标的映射方向，电机反馈、视觉角和重力模型共用原坐标系。
-        const float hi = 0.022f, lo = -0.78f;
-        float stick = rc_data[TEMP].rc.rocker_r1;
-#ifdef DBUS
-        float ratio = (660.0f + stick) / 1320.0f;  // -660 对应下限，+660 对应上限
-#else
-        float ratio = (660.0f - stick) / 1320.0f;  // 天地飞沿用原方向
-#endif
-        if (ratio > 1.0f)
-            ratio = 1.0f;
-        else if (ratio < 0.0f)
-            ratio = 0.0f;
-
-        pos_ref = lo + ratio * (hi - lo);
+        pos_ref = ManualPitchTarget();
     }
 
     // 辨识已有独立限速，不叠加就位斜坡。
@@ -1216,7 +1254,7 @@ void GimbalTask()
         gun_angle_ref_locked = 0;
         last_vision_track    = 0;
         vision_ever_locked   = 0;
-        if (mode == GIMBAL_CTL_VISION || mode == GIMBAL_CTL_HOLD)
+        if (mode == GIMBAL_CTL_VISION || mode == GIMBAL_CTL_HOLD || mode == GIMBAL_CTL_PITCH_RATE)
             pitch_ident_exit_hold = 0;
         if (gimbal_ctl_prev_mode == GIMBAL_CTL_DISABLE)
         {
@@ -1334,6 +1372,8 @@ void GimbalTask()
     case GIMBAL_CTL_SPEED:
         GimbalHandleSpeed();
         break;
+    case GIMBAL_CTL_PITCH_RATE:
+    case GIMBAL_CTL_FOLLOW:
     default:
         GimbalHandleFollow();
         break;
@@ -1387,7 +1427,7 @@ uint8_t GimbalVisionTargetAligned(float tolerance_deg)
 
     // Pitch 沿用视觉控制的位置换算与限幅，再将误差转为度。
     float vp = vision_data->pitch;
-    if (!(vp > -90.0f && vp < 90.0f))
+    if (!VisionAnglesValid(vision_data->yaw, vp))
         return 0;
 
     float pitch_target = pitch_vision_horizon + vp * DEGREE_2_RAD * pitch_vision_dir;
@@ -1428,6 +1468,22 @@ void GimbalGetMotorFeedback(int16_t speed[2], int32_t pos[2], int16_t cur[2])
         pos[i]   = (int32_t)(motors[i]->measure.position * 1000.0f);
         cur[i]   = (int16_t)(motors[i]->measure.torque * 1000.0f);
     }
+}
+
+// Called with CAN interrupts masked by StatusUart_Task.
+void GimbalTakeFaults(uint16_t *pitch, uint16_t *big, uint8_t *small)
+{
+    if (pitch_motor) {
+        *pitch |= pitch_motor->pending_errors;
+        pitch_motor->pending_errors = 0;
+        if (pitch_motor->measure.state > 1) *pitch |= 1u << pitch_motor->measure.state;
+    }
+    if (yaw_motor) {
+        *big |= yaw_motor->pending_errors;
+        yaw_motor->pending_errors = 0;
+        if (yaw_motor->measure.state > 1) *big |= 1u << yaw_motor->measure.state;
+    }
+    *small = small_yaw_motor ? small_yaw_motor->safety_fault : 0;
 }
 
 void GimbalGetSampleTimes(uint64_t *big_yaw, uint64_t *small_yaw, uint64_t *pitch)

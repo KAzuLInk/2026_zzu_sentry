@@ -6,10 +6,11 @@
 // DBUS 整车状态。每周期由指令任务统一判定，云台和发射任务只读本周期结果。
 typedef enum
 {
-    SENTRY_DISABLED = 0,  // 左上、左中、离线或拨杆无效
+    SENTRY_DISABLED = 0,  // 左上、离线或拨杆无效
     SENTRY_MANUAL,        // 左下右下：遥控
     SENTRY_VISION,        // 左下右中：视觉独占
     SENTRY_VISION_DEBUG,  // 左下右上：视觉标定，大 Yaw 保持，小 Yaw 和 Pitch 手动
+    SENTRY_GIMBAL_TEST,   // 左中：Pitch 积分控制，Yaw、底盘和发射沿用遥控档
 } SentryMode_e;
 
 #ifdef DBUS

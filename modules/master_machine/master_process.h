@@ -53,6 +53,7 @@ typedef struct
 	float wz;
 	float spin;
     uint8_t has_control;  // 本地接收状态，不上 USB 帧；心跳不计作控制指令
+    uint8_t shoot_enabled;  // 仅本地使用，静止帧和明确停火时撤销发射许可
 } Vision_Recv_s;
 
 typedef struct
@@ -203,7 +204,18 @@ Vision_Recv_s *VisionInit(void);
 void VisionSetEchoCallback(void (*callback)(void));
 
 /**
- * @brief 获取视觉接收数据指针（不重复初始化 USB/daemon，供云台等其它模块直接读取）
+ * @brief CMD 每周期锁存一次，切档或对时状态切换时同时丢弃旧指令。
+ */
+void VisionBeginCycle(uint8_t reset);
+
+// 0x02 与 0x05 共用开区间，NaN 和无穷大也不能通过。
+static inline uint8_t VisionAnglesValid(float yaw, float pitch)
+{
+    return yaw > -190.0f && yaw < 190.0f && pitch > -40.0f && pitch < 40.0f;
+}
+
+/**
+ * @brief 获取本周期快照，供 CMD、云台和调试读数共用。
  */
 Vision_Recv_s *VisionGetRecv(void);
 
@@ -233,7 +245,7 @@ void VisionSetGimbalMotors(int16_t *speed, int32_t *pos, int16_t *cur);
 void VisionSetIMU(float yaw, float pitch, float roll, float gx, float gy, float gz);
 /* 只设置三轴角速度（rad/s），欧拉角仍由 VisionSetAltitude 设置 */
 void VisionSetGyro(float gx, float gy, float gz);
-/* 设置小yaw/pitch（0x12 末尾两字段，单位均为度） */
+/* 设置小 yaw/pitch（0x12 第 7、8 个 float，单位均为度） */
 void VisionSetSmallYawPitch(float small_yaw, float small_pitch);
 /* 设置底盘板 IMU（0x12 末尾 6 字段：姿态为度，角速度为 rad/s） */
 void VisionSetChassisIMU(float yaw, float pitch, float roll, float gx, float gy, float gz);

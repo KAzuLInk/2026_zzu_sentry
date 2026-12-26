@@ -40,6 +40,7 @@ uint8_t GimbalVisionTargetAligned(float tolerance_deg);
 void GimbalGetMotorFeedback(int16_t speed[2], int32_t pos[2], int16_t cur[2]);
 
 // 由反馈任务在同一个短临界区内读取电机数据和对应的 CAN 接收时间。
+void GimbalTakeFaults(uint16_t *pitch, uint16_t *big, uint8_t *small);
 void GimbalGetSampleTimes(uint64_t *big_yaw, uint64_t *small_yaw, uint64_t *pitch);
 
 /** @brief 返回 Pitch 电机位置（rad），对应视觉回传帧 0x12 的 small_pitch。 */

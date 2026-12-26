@@ -15,7 +15,7 @@ typedef struct
 {
     uint16_t vol; // 电压
     uint16_t cvol;
-    uint16_t current; // 电流
+    uint16_t current_ma; // 电流（mA），保留 0x211 的 0.1 A 分辨率
     uint16_t power; // 功率
 } SuperCap_Msg_s;
 #pragma pack()

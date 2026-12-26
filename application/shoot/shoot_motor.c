@@ -2,7 +2,7 @@
 #include "shoot.h"
 
 #include "servo_motor.h"
-#include <stdio.h>
+
 
 /* ==================== Ozone 运行参数 ==================== */
 
@@ -113,18 +113,18 @@ void ShootMotorStop(void)
     DMMotorSetRef(g_shoot.loader, 0.0f);
 }
 
-/* ==================== ESP32 拨盘状态行 ==================== */
-
-int Shoot_StatusLines(char *dst, int max)
+uint16_t ShootTakeFaults(void)
 {
-    DMMotorInstance *loader = g_shoot.loader;
-    if (!dst || max <= 0 || !loader)
-        return 0;
+    if (!g_shoot.loader) return 0;
+    uint16_t errors = g_shoot.loader->pending_errors;
+    g_shoot.loader->pending_errors = 0;
+        if (g_shoot.loader->measure.state > 1) errors |= 1u << g_shoot.loader->measure.state;
+    return errors;
+}
 
-    long rpm    = (long)(loader->measure.velocity * 60.0f / 6.28318f);
-    long tq10   = (long)(loader->measure.torque * 10.0f);
-    long temp   = (long)loader->measure.T_Rotor;
-    int  online = loader->motor_daemon && DaemonIsOnline(loader->motor_daemon);
-
-    return snprintf(dst, (size_t)max, "$M,3,LOADER,%ld,%ld,%ld,%d\n", rpm, tq10, temp, online);
+void ShootGetSampleTimes(uint64_t *loader, uint64_t *right, uint64_t *left)
+{
+    *loader = g_shoot.loader ? g_shoot.loader->sample_us : 0;
+    *right = g_shoot.right ? g_shoot.right->sample_us : 0;
+    *left = g_shoot.left ? g_shoot.left->sample_us : 0;
 }

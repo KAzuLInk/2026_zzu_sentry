@@ -86,9 +86,17 @@ static volatile struct
     uint8_t received;    // 已收到过有效帧
 } chassis_gyro;
 
+static volatile uint8_t wheel_flags;
+static volatile uint32_t wheel_tick;
+
 static void ChassisGyroRxCallback(CANInstance *can_instance)
 {
-    if (can_instance->rx_len != sizeof(float))
+    if (can_instance->rx_len == 5 && (can_instance->rx_buff[4] & 0xf0) == 0xa0)
+    {
+        wheel_flags = can_instance->rx_buff[4];
+        wheel_tick = HAL_GetTick();
+    }
+    else if (can_instance->rx_len != sizeof(float))
     {
         return;
     }
@@ -219,7 +227,11 @@ static void ReadFeedback(void)
 #ifdef ONE_BOARD
     SubGetMessage(cmd_link.chassis_sub, &g_cmd.chassis_feed);
 #else
-    g_cmd.chassis_feed = *(Chassis_Upload_Data_s *)CANCommGet(cmd_link.chassis_can);
+    // CAN 接收中断会整包覆盖缓冲区，版本标记、血量和电流必须来自同一包。
+    uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    memcpy(&g_cmd.chassis_feed, CANCommGet(cmd_link.chassis_can), sizeof(g_cmd.chassis_feed));
+    __set_PRIMASK(mask);
     UpdateChassisYawRate();
     ReportChassisLink();
 #endif
@@ -284,13 +296,34 @@ static void UpdateChassisMotors(void)
     VisionSetChassisMotors(ch_speed, ch_pos, ch_cur);
 }
 
+// 双板裁判数据仅用于 USB 反馈，不把缺少弹量的快照接入热量控制。
+static void UpdateVisionStatus(void)
+{
+    uint32_t current_ma = g_cmd.chassis_feed.chassis_cap_current;
+#ifdef GIMBAL_BOARD
+    uint8_t  progress = 0;
+    uint16_t hp       = 0;
+    if (!CANCommIsOnline(cmd_link.chassis_can))
+        current_ma = 0;
+    else if (g_cmd.chassis_feed.status_version == CHASSIS_STATUS_V1)
+    {
+        progress = g_cmd.chassis_feed.game_progress;
+        hp       = g_cmd.chassis_feed.current_hp;
+    }
+    else
+        current_ma *= 1000u;  // 旧底盘只传整数 A，且没有裁判状态
+#else
+    uint8_t  progress = g_cmd.referee.game_progress;
+    uint16_t hp       = g_cmd.referee.life;
+#endif
+    VisionSetBattery(24000, current_ma > UINT16_MAX ? UINT16_MAX : (uint16_t)current_ma, 0);
+    VisionSetStatus(progress, hp, 0);
+}
+
 static void SendVisionFeedback(void)
 {
     UpdateVisionPose();
-
-    // 云台板无电压采样，暂用标称电压（mV）和占位电量。电流来自底盘（mA）。
-    VisionSetBattery(24000, g_cmd.chassis_feed.chassis_cap_current, 0);
-    VisionSetStatus(g_cmd.referee.game_progress, g_cmd.referee.life, 0);
+    UpdateVisionStatus();
     UpdateChassisMotors();
 
     // 由通信模块分周期发送，避免连续提交 DMA。
@@ -399,10 +432,9 @@ static void UpdateManualChassis(void)
 
 static void ApplyVisionCommand(void)
 {
-    g_cmd.shoot.friction_mode = FRICTION_ON;
+    g_cmd.shoot.friction_mode = cmd_link.vision->shoot_enabled ? FRICTION_ON : FRICTION_OFF;
 
-    if (cmd_link.vision->yaw < 190 && cmd_link.vision->pitch < 40 &&
-        cmd_link.vision->yaw > -190 && cmd_link.vision->pitch > -40)
+    if (VisionAnglesValid(cmd_link.vision->yaw, cmd_link.vision->pitch))
     {
         g_cmd.gimbal.yaw         = WrapAngle(cmd_link.vision->yaw, g_cmd.gimbal_feed.gimbal_imu_data.YawTotalAngle);
         g_cmd.gimbal.pitch       = cmd_link.vision->pitch;
@@ -473,7 +505,7 @@ static void ResetCommands(void)
 }
 
 #ifdef DBUS
-// 左下是唯一允许工作的档位。上电未收帧、掉线和无效拨杆值都按失能处理。
+// 左中为 Pitch 积分遥控档，左下由右拨杆选档。掉线和无效拨杆值都按失能处理。
 static SentryMode_e DecodeDbusMode(void)
 {
     if (rc_data == NULL || !RemoteControlIsOnline())
@@ -486,6 +518,12 @@ static SentryMode_e DecodeDbusMode(void)
     uint8_t right = rc_data[TEMP].rc.switch_right;
     __set_PRIMASK(mask);
 
+    if (left == RC_SW_MID)
+    {
+        if (right == RC_SW_UP || right == RC_SW_MID || right == RC_SW_DOWN)
+            return SENTRY_GIMBAL_TEST;
+        return SENTRY_DISABLED;
+    }
     if (left != RC_SW_DOWN)
         return SENTRY_DISABLED;
 
@@ -505,14 +543,8 @@ static void ReadRemoteCommands(void)
 
     VisionSyncUpdate(mode);
     uint8_t waiting = VisionSyncWaiting();
-    if (mode != g_cmd.mode || waiting != g_cmd.sync_wait)
-    {
-        // 切档、重试或通过后都丢弃旧指令。等待期的速度和发射脉冲不能延后执行。
-        uint32_t mask = __get_PRIMASK();
-        __disable_irq();
-        *cmd_link.vision = (Vision_Recv_s){0};
-        __set_PRIMASK(mask);
-    }
+    // 切档、重试或通过后丢弃旧指令；CMD 与云台共用同一份 USB 快照。
+    VisionBeginCycle(mode != g_cmd.mode || waiting != g_cmd.sync_wait);
     g_cmd.mode         = mode;
     g_cmd.sync_wait    = waiting;
     g_cmd.state        = (mode == SENTRY_DISABLED) ? ROBOT_STOP : ROBOT_READY;
@@ -522,9 +554,12 @@ static void ReadRemoteCommands(void)
 
     switch (mode)
     {
+    case SENTRY_GIMBAL_TEST:
     case SENTRY_VISION_DEBUG:
     case SENTRY_MANUAL:
-        UpdateManualGimbal();
+        // 左中由云台任务直接积分右纵杆，底盘和拨轮与遥控档共用同一套逻辑。
+        if (mode != SENTRY_GIMBAL_TEST)
+            UpdateManualGimbal();
         UpdateManualChassis();
         ReadManualDial();
         break;
@@ -542,6 +577,7 @@ static void ReadRemoteCommands(void)
 #else
 static void ReadRemoteCommands(void)
 {
+    VisionBeginCycle(0);
     ResetCommands();
     UpdateManualGimbal();
     UpdateManualChassis();
@@ -577,8 +613,8 @@ static void ApplyRobotState(void)
         g_cmd.shoot.shoot_mode = SHOOT_ON;
         g_cmd.shoot.lid_mode   = LID_CLOSE;
 #ifdef DBUS
-        // 视觉等待新指令或掉线时，禁止旧的拨盘反转和单发状态继续运行。
-        if (g_cmd.sync_wait || (g_cmd.mode == SENTRY_VISION && !g_cmd.vision_ready))
+        // 对时或等待有效视觉指令时，清掉旧的单发和反转状态。
+        if (RobotCMDHoldGimbal() || (g_cmd.mode == SENTRY_VISION && !cmd_link.vision->shoot_enabled))
             g_cmd.shoot.shoot_mode = SHOOT_OFF;
 #endif
         break;
@@ -641,7 +677,13 @@ void RobotCMDTask(void)
     PublishCommands();
     SendVisionFeedback();
 #if ENABLE_STATUS_UART && defined(DBUS) && defined(GIMBAL_BOARD)
-    StatusUart_Task(g_cmd.mode, g_cmd.chassis.vx, g_cmd.chassis.vy, g_cmd.chassis.wz);
+    uint32_t irq = __get_PRIMASK();
+    __disable_irq();
+    uint32_t tick = wheel_tick;
+    if (HAL_GetTick() - tick >= 1000u) wheel_flags = 0;
+    uint8_t wheels = wheel_flags;
+    __set_PRIMASK(irq);
+    StatusUart_Task(wheels, g_cmd.mode);
 #endif
 }
 

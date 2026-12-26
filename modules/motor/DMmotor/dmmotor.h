@@ -104,6 +104,7 @@ typedef struct
     CANInstance *motor_can_instace;
     DaemonInstance *motor_daemon;
     uint32_t lost_cnt;
+    volatile uint16_t pending_errors; // Bits indexed by feedback ERR nibble.
     volatile uint32_t rx_count;
     uint64_t sample_us;  // 本板收到该帧 CAN 反馈的单调时间（μs）
     volatile uint32_t last_rx_tick;

@@ -7,7 +7,7 @@ void ShootInit(void);
 // 由 RobotTask 在指令发布后调用一次。
 void ShootTask(void);
 
-// 写入 ESP32 拨盘状态行，返回值遵循 snprintf 的长度约定。
-int Shoot_StatusLines(char *dst, int max);
-
-#endif  // SHOOT_H
+#include <stdint.h>
+uint16_t ShootTakeFaults(void);
+void ShootGetSampleTimes(uint64_t *loader, uint64_t *right, uint64_t *left);
+#endif

@@ -440,6 +440,8 @@ static void DMMotorDecode(CANInstance *motor_can)
     motor->rx_count++;
     measure->id = rxbuff[0] & 0x0f;
     measure->state = rxbuff[0] >> 4;
+    if (motor_can->rx_len == 8 && measure->state > 1)
+        motor->pending_errors |= (uint16_t)(1u << measure->state);
 
     DaemonReload(motor->motor_daemon);
 

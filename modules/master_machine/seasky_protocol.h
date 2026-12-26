@@ -50,7 +50,7 @@ uint16_t get_protocol_info(uint8_t *rx_buf,			 // 接收到的原始数据
  */
 
 /* 消息 ID：主控(上位机) -> 电控(本机) */
-#define MSG_ID_CHASSIS_CTRL 0x01 /* 底盘控制 vx,vy,vw (3×float) */
+#define MSG_ID_CHASSIS_CTRL 0x01 /* 底盘控制 flags + vx,vy,vw (13 B) */
 #define MSG_ID_GIMBAL_CTRL  0x02 /* 云台控制 flags+yaw+pitch */
 #define MSG_ID_SHOOT_CTRL   0x03 /* 发射控制 fire_mode+fire_speed+bullet_type */
 #define MSG_ID_FIX_CTRL     0x05 /* 综合控制 flags+yaw+pitch+fire+vx+vy+vz */
@@ -60,7 +60,7 @@ uint16_t get_protocol_info(uint8_t *rx_buf,			 // 接收到的原始数据
 /* 消息 ID：电控(本机) -> 主控(上位机) */
 #define MSG_ID_CHASSIS_FB    0x10 /* 底盘电机反馈 4×(int16+int32+int16) */
 #define MSG_ID_GIMBAL_FB     0x11 /* 云台电机反馈 2×(int16+int32+int16) */
-#define MSG_ID_IMU           0x12 /* IMU 数据 6×float */
+#define MSG_ID_IMU           0x12 /* 云台姿态和角速度、小轴角度、底盘姿态和角速度，14×float */
 #define MSG_ID_BATTERY       0x13 /* 电池 voltage+current+capacity */
 #define MSG_ID_ROBOT_STATUS  0x14 /* 状态 mode+hp+error */
 #define MSG_ID_SYNC_START    0x15 /* 新一轮同步：轮次、拨杆模式 */
@@ -77,7 +77,7 @@ uint16_t seasky_send(uint8_t msg_id, const uint8_t *payload, uint16_t payload_le
 					 uint8_t *tx_buf);
 
 /* V1 解帧（消费式，处理粘包/半包）：在 rx_buf 中弹出并校验一帧。
- * 成功后从缓冲区删除该帧（前移剩余数据）、拷贝 payload，返回 msg_id(>0)；
+ * 成功后从缓冲区删除该帧（前移剩余数据）、拷贝 payload，返回 msg_id(0~255)；
  * 尚无完整帧时返回 -1（半帧原样保留，等下次补数）；
  * 假帧头（长度非法 / CRC 错）逐字节丢弃继续搜。 */
 int16_t seasky_pop_frame(uint8_t *rx_buf, uint16_t *rx_len,
